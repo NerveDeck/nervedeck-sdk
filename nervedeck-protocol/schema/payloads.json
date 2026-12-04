@@ -1,0 +1,650 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Payloads",
+  "description": "Typed payloads carried in event.payload, host_call.params and result.value.",
+  "$defs": {
+    "ActionResult": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The `request` this answers."
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "description": "When `ok`."
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "When not `ok`: a message for the user."
+        },
+        "unsupported": {
+          "type": "boolean",
+          "description": "When not `ok` because the app has no API for this action."
+        }
+      },
+      "required": [
+        "id",
+        "ok"
+      ],
+      "description": "The body of a companion's `response`: how an action went."
+    },
+    "AppState": {
+      "type": "object",
+      "properties": {
+        "os": {
+          "type": "string",
+          "description": "`windows`, `macos` or `linux`."
+        },
+        "host_version": {
+          "type": "string"
+        },
+        "overlay_open": {
+          "type": "boolean",
+          "description": "Whether the overlay is on screen."
+        }
+      },
+      "required": [
+        "os",
+        "host_version",
+        "overlay_open"
+      ],
+      "description": "The answer to the `app_state` host call."
+    },
+    "Control": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "key"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "dial",
+          "description": "A hardware dial."
+        },
+        {
+          "type": "string",
+          "const": "strip",
+          "description": "The part of a display strip that shows a dial: the n-th `strip` is the n-th dial's."
+        },
+        {
+          "type": "string",
+          "const": "",
+          "description": "Nothing there."
+        }
+      ],
+      "description": "One place of a device layout's matrix."
+    },
+    "DeviceAttach": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string",
+          "description": "Stable for one physical device across plugging and restarts (its serial number, normally):\nthe host keeps the device's profile settings under it."
+        },
+        "layout": {
+          "type": "string",
+          "description": "The `id` of one of the manifest's `device.profile_types` layouts; the host's profile type is\n`<plugin id>:<layout>`."
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What the user sees in Devices: the model's name, e.g. what the plugin calls the device."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The device model, for logs and the Devices card."
+        }
+      },
+      "required": [
+        "device_id",
+        "layout"
+      ],
+      "description": "`params` of the `device_attach` host call."
+    },
+    "DeviceCommand": {
+      "type": "object",
+      "properties": {
+        "device_id": {
+          "type": "string",
+          "description": "A device attached before."
+        },
+        "cmd": {
+          "type": "string",
+          "description": "`deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events)\nor `deck_view_intent`. Others are refused."
+        },
+        "params": {
+          "description": "The command's params, as a phone sends them (`{intent: \"press\", tile}`, ...).",
+          "default": null
+        }
+      },
+      "required": [
+        "device_id",
+        "cmd"
+      ],
+      "description": "`params` of the `device_command` host call."
+    },
+    "Discovery": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "The hub's loopback port."
+        },
+        "path": {
+          "type": "string",
+          "description": "[`WS_PATH`]."
+        },
+        "token": {
+          "type": "string",
+          "description": "Sent back in `hello.token`. A companion that can't read files (a browser extension)\nconnects without it, from an extension origin."
+        }
+      },
+      "required": [
+        "protocol",
+        "port",
+        "path",
+        "token"
+      ],
+      "description": "What the hub writes to [`DISCOVERY_FILE`]."
+    },
+    "ItemSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The id `run_item` takes."
+        },
+        "label": {
+          "type": "string",
+          "description": "The label the user sees on the overlay."
+        },
+        "kind": {
+          "type": "string",
+          "description": "`button`, `toggle`, `slider`, `dynamic`, `multi` or `folder`."
+        },
+        "plugin": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The plugin that runs it; none for NerveDeck's own actions."
+        },
+        "folder": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The folder it sits in, by label (`Streaming / Scenes`); none at the top level."
+        },
+        "min": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "A slider's range and unit: `run_item` takes a `value` in it."
+        },
+        "max": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "kind"
+      ],
+      "description": "One item in `list_items`."
+    },
+    "LayoutDecl": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The layout's own id; the host's type id is `<plugin id>:<id>`, so two plugins can offer the\nsame id and stay apart."
+        },
+        "label": {
+          "type": "string",
+          "description": "Shown in the editor and Devices."
+        },
+        "matrix": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Control"
+            }
+          },
+          "description": "The rows from the top down, each from the left. A row shorter than the widest is centred."
+        },
+        "screen": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The device's whole display in px, when its keys and strip are one screen. A background for\nthe device is cut down to this size."
+        },
+        "strip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The display strip alone in px: the size of a background made for the strip only."
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "matrix"
+      ],
+      "description": "A layout a device plugin declares (manifest `device.profile_types[]`): which controls the device\nhas and where. Every layout is made of keys and dials, the dials optionally with a display strip.\nThe host draws the empty controls where the matrix puts them; the plugin draws what is in them.\n\nA profile of the layout holds one item per control: the keys in reading order, then the dials.\nA device names a key by its `column` / `row` in the matrix, and a dial by its number as `column`."
+    },
+    "Link": {
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "string",
+          "description": "The hub's id for this link; pass it to `companion_request`."
+        },
+        "instance": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
+        "app_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
+        }
+      },
+      "required": [
+        "link",
+        "instance",
+        "app"
+      ],
+      "description": "One connected companion, as the plugin sees it (`companion_connected`, `companion_links`)."
+    },
+    "LinkEvent": {
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string",
+          "description": "The companion's event name."
+        },
+        "payload": {
+          "default": null
+        }
+      },
+      "required": [
+        "link",
+        "event"
+      ],
+      "description": "Payload of `companion_event`."
+    },
+    "LinkGone": {
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "link"
+      ],
+      "description": "Payload of `companion_disconnected`."
+    },
+    "LinkRequest": {
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A link from `companion_connected` / `companion_links`; absent: the most recently\nconnected link of this plugin."
+        },
+        "action": {
+          "type": "string"
+        },
+        "params": {
+          "default": null
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "description": "How long to wait for the companion (default 5000, at most 30000)."
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "description": "`params` of the `companion_request` host call."
+    },
+    "ListItems": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": "string",
+          "description": "A overlay profile id (`list_profiles`)."
+        }
+      },
+      "required": [
+        "profile_id"
+      ],
+      "description": "`params` of `list_items`."
+    },
+    "Notify": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "One short sentence. The host may shorten long text."
+        },
+        "level": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`info` (default) or `error`. Unknown values read as `info`."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "description": "`params` of the `notify` host call."
+    },
+    "OpenOverlay": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The overlay profile to show. Absent: the one the user's auto-open rules pick, as the overlay\nkeybind does."
+        }
+      },
+      "description": "`params` of the `open_overlay` host call."
+    },
+    "OverlayOpened": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": "string",
+          "description": "The profile the overlay shows."
+        }
+      },
+      "required": [
+        "profile_id"
+      ],
+      "description": "Payload of the `overlay_opened` event."
+    },
+    "PluginSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "description": "`running`, `stopped`, `crashed`, `setup_required` or `outdated`."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "status"
+      ],
+      "description": "One plugin in `list_plugins`."
+    },
+    "ProfileSummary": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean",
+          "description": "The profile the overlay keybind opens when no auto-open rule matches.",
+          "default": false
+        },
+        "assistant": {
+          "type": "boolean",
+          "description": "The user lets AI assistants see and run this profile's items."
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "description": "One overlay profile in `list_profiles`."
+    },
+    "RunItem": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": "string",
+          "description": "A overlay profile id (`list_profiles`)."
+        },
+        "item_id": {
+          "type": "string",
+          "description": "The item's id in that profile (folders included)."
+        },
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double",
+          "description": "For a slider: the value to set."
+        }
+      },
+      "required": [
+        "profile_id",
+        "item_id"
+      ],
+      "description": "`params` of `run_item`."
+    },
+    "SignalDecl": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "`<namespace>.<name>`, lowercase."
+        },
+        "label": {
+          "type": "string",
+          "description": "Shown in the rule editor."
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SignalKind",
+          "default": "text"
+        },
+        "multi": {
+          "type": "boolean",
+          "description": "The value is a set (an array): several files with different extensions are selected."
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SignalOption"
+          },
+          "description": "The allowed values of an `enum` signal."
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "OSes the signal exists on (`windows`, `macos`, `linux`). Empty: every OS."
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "description": "One entry of a manifest's `signals`."
+    },
+    "SignalKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "number",
+            "bool"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "text",
+          "description": "Open-ended text; a rule matches it as a substring or `/regex/`."
+        },
+        {
+          "type": "string",
+          "const": "enum",
+          "description": "One of [`SignalDecl::options`]; a value outside them is dropped."
+        }
+      ],
+      "description": "What a signal's value is."
+    },
+    "SignalOption": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Shown in the rule editor; defaults to `value`."
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "description": "One allowed value of an `enum` signal."
+    },
+    "Size": {
+      "type": "object",
+      "properties": {
+        "w": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "h": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "w",
+        "h"
+      ],
+      "description": "A size in px."
+    },
+    "Subscribe": {
+      "type": "object",
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Event names; an empty list unsubscribes from everything."
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "description": "`params` of `subscribe`."
+    }
+  }
+}

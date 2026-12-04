@@ -1,0 +1,131 @@
+//! Hardware devices behind a plugin (feature [`device`](crate::features::DEVICE)).
+//!
+//! A device plugin (a USB deck, say) has no actions of its own. Its manifest declares the profile
+//! layouts its devices use (`device.profile_types`); at run time it tells the host which devices
+//! are plugged in and relays what their users do, and the host answers with what the device
+//! shows. To the host a device is a client like a phone: the commands are the phone's
+//! (`deck_view_open`, `deck_view_intent`), the events are the phone's (`deck-view`, `deck-tiles`,
+//! `theme`), and the plugin turns them into pixels and the device's own input into intents.
+//!
+//! Plugin → host: the `device_attach`, `device_detach` and `device_command` host calls
+//! ([`crate::host_calls`]). Host → plugin: [`DeviceEvent`] frames.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[cfg(feature = "schema")]
+use schemars::JsonSchema;
+
+/// `params` of the `device_attach` host call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct DeviceAttach {
+    /// Stable for one physical device across plugging and restarts (its serial number, normally):
+    /// the host keeps the device's profile settings under it.
+    pub device_id: String,
+    /// The `id` of one of the manifest's `device.profile_types` layouts; the host's profile type is
+    /// `<plugin id>:<layout>`.
+    pub layout: String,
+    /// What the user sees in Devices: the model's name, e.g. what the plugin calls the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The device model, for logs and the Devices card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// `params` of the `device_command` host call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct DeviceCommand {
+    /// A device attached before.
+    pub device_id: String,
+    /// `deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events)
+    /// or `deck_view_intent`. Others are refused.
+    pub cmd: String,
+    /// The command's params, as a phone sends them (`{intent: "press", tile}`, ...).
+    #[serde(default)]
+    pub params: Value,
+}
+
+/// An image a device event names, once per image the device does not have yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct DeviceAsset {
+    /// What the event's tiles call it.
+    pub id: String,
+    /// `image/png` (an icon, or a frames atlas).
+    pub mime: String,
+    /// The image file's bytes, base64.
+    pub data: String,
+}
+
+/// The body of the `device_event` frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct DeviceEvent {
+    pub device_id: String,
+    /// `deck-view`, `deck-tiles` or `theme`: the events a phone gets.
+    pub event: String,
+    /// The event's payload, as a phone gets it.
+    #[serde(default)]
+    pub payload: Value,
+    /// The images the payload names that this device does not have yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<DeviceAsset>,
+}
+
+/// One place of a device layout's matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub enum Control {
+    #[serde(rename = "key")]
+    Key,
+    /// A hardware dial.
+    #[serde(rename = "dial")]
+    Dial,
+    /// The part of a display strip that shows a dial: the n-th `strip` is the n-th dial's.
+    #[serde(rename = "strip")]
+    Strip,
+    /// Nothing there.
+    #[serde(rename = "")]
+    Gap,
+}
+
+/// A layout a device plugin declares (manifest `device.profile_types[]`): which controls the device
+/// has and where. Every layout is made of keys and dials, the dials optionally with a display strip.
+/// The host draws the empty controls where the matrix puts them; the plugin draws what is in them.
+///
+/// A profile of the layout holds one item per control: the keys in reading order, then the dials.
+/// A device names a key by its `column` / `row` in the matrix, and a dial by its number as `column`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct LayoutDecl {
+    /// The layout's own id; the host's type id is `<plugin id>:<id>`, so two plugins can offer the
+    /// same id and stay apart.
+    pub id: String,
+    /// Shown in the editor and Devices.
+    pub label: String,
+    /// The rows from the top down, each from the left. A row shorter than the widest is centred.
+    pub matrix: Vec<Vec<Control>>,
+    /// The device's whole display in px, when its keys and strip are one screen. A background for
+    /// the device is cut down to this size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<Size>,
+    /// The display strip alone in px: the size of a background made for the strip only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip: Option<Size>,
+}
+
+/// The `(column, row)` of every `control` of a matrix, in reading order.
+pub fn places(matrix: &[Vec<Control>], control: Control) -> Vec<(usize, usize)> {
+    matrix.iter().enumerate().flat_map(|(row, r)| r.iter().enumerate().filter(move |(_, c)| **c == control).map(move |(col, _)| (col, row))).collect()
+}
+
+/// A size in px.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub struct Size {
+    pub w: u32,
+    pub h: u32,
+}

@@ -1,0 +1,66 @@
+[package]
+name = "nervedeck-sdk"
+version = "1.0.0"
+edition = "2021"
+description = "Elgato's Stream Deck TypeScript SDK in Rust, plus NerveDeck device plugins and utilities"
+license = "MIT"
+repository = "https://github.com/NerveDeck/nervedeck-sdk"
+
+[workspace]
+members = [".", "nervedeck-os", "nervedeck-protocol", "nervedeck-contract"]
+
+[dependencies]
+# Every wire frame, shared with the host (`nervedeck-protocol/`).
+nervedeck-protocol = { path = "nervedeck-protocol", version = "0.1" }
+# `os-*` features: OS context read in the plugin's own process (see src/os.rs).
+nervedeck-os = { path = "nervedeck-os", version = "0.5", default-features = false, optional = true }
+serde_json = { version = "1", features = ["preserve_order"] }
+# The Stream Deck plugin contract: types, and a WebSocket client.
+nervedeck-contract = { path = "nervedeck-contract", version = "0.1" }
+tungstenite = "0.29"
+# `oauth` feature: browser / device-code sign-in and token refresh for web-service plugins.
+ureq = { version = "2", features = ["json"], optional = true }
+sha2 = { version = "0.10", optional = true }
+base64 = "0.22"
+getrandom = { version = "0.2", optional = true }
+# `render` feature: bitmaps for hardware devices (see src/render.rs).
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+ab_glyph = { version = "0.2", optional = true }
+
+# `secrets` feature: the OS credential store (see src/secrets.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"], optional = true }
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"], optional = true }
+# Secret Service over zbus (pure Rust, no libdbus).
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"], optional = true }
+
+[features]
+# `render`: draw a device's keys and display sections as bitmaps (`nervedeck_sdk::render`): tile -> pixels, JPEG/PNG encoding.
+render = ["dep:image", "dep:ab_glyph"]
+oauth = ["secrets", "dep:ureq", "dep:sha2", "dep:getrandom"]
+secrets = ["dep:keyring"]
+# OS context read in the plugin's own process (`nervedeck_sdk::os`), from the nervedeck-os crate.
+# `os-window`: target / foreground window, window list, focus.
+os-window = ["dep:nervedeck-os", "nervedeck-os/window"]
+# `os-apps`: the installed apps (`os::apps`).
+os-apps = ["dep:nervedeck-os", "nervedeck-os/apps"]
+# `os-focus`: the focused element of the target app (`os::focus`).
+os-focus = ["os-window", "nervedeck-os/focus"]
+# `os-clipboard`: the clipboard, read only (`os::clipboard`).
+os-clipboard = ["dep:nervedeck-os", "nervedeck-os/clipboard"]
+# `os-selection`: the target app's selected text (`os::selection`).
+os-selection = ["os-focus", "os-clipboard", "nervedeck-os/selection"]
+# `os-files`: the files selected in File Explorer / Finder / Dolphin and the folder shown (`os::files`,
+# `ctx.files()` / `ctx.folder()`). macOS asks for the Automation permission (Finder) on first use.
+os-files = ["os-window", "nervedeck-os/files"]
+# `os-document`: the file the target window has open (`os::document`; macOS only).
+os-document = ["os-window", "nervedeck-os/document"]
+# `os-browser`: the target browser's current tab, address and title (`os::browser`).
+os-browser = ["os-window", "nervedeck-os/browser"]
+# `os-pointer`: the pointer's position and the element under it (`os::pointer`).
+os-pointer = ["dep:nervedeck-os", "nervedeck-os/pointer"]
+# `placeholders`: `os::placeholders` ({selection}, {files}, {file}, {clipboard}, {app}, {title}, {url}, {document}, {date}, {time}).
+placeholders = ["os-selection", "os-clipboard", "os-files", "os-browser", "os-document", "nervedeck-os/placeholders"]
+
