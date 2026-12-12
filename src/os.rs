@@ -5,7 +5,8 @@
 //! - `os-window`: [`window`]: `target()` (the window an action should act on: the frontmost one
 //!   that isn't NerveDeck's), `foreground()`, `list()`, `focus(id)`, `focus_app(app, hint)`,
 //!   `watch(cb)`. NerveDeck's windows are excluded automatically.
-//! - `os-apps`: [`apps`]: the installed apps, scanned once and kept.
+//! - `os-apps`: [`apps`]: the installed apps, scanned once and kept; [`launch`]: start one (or any
+//!   program, document or folder) as the desktop would, never as the plugin's child process.
 //! - `os-focus`: [`focus`]: the target app's focused element (role, editable, password).
 //! - `os-selection`: [`selection`]: the target app's selected text (`text()`, and the opt-in
 //!   `text_via_copy()` for apps that don't expose it).
@@ -22,6 +23,9 @@ pub use nervedeck_os::{Error, Result};
 
 #[cfg(feature = "os-window")]
 pub use nervedeck_os::window;
+
+#[cfg(feature = "os-apps")]
+pub use nervedeck_os::launch;
 
 #[cfg(feature = "os-focus")]
 pub use nervedeck_os::focus;

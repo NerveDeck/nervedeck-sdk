@@ -1,0 +1,618 @@
+//! Start an app the way the OS's own launcher would, never as a child of the caller.
+//!
+//! Spawning an app's binary from NerveDeck (or from a plugin) makes it NerveDeck's child: Task
+//! Manager groups it under NerveDeck, it inherits NerveDeck's environment, job object, token and
+//! working folder, macOS starts a second copy instead of bringing the running one forward and
+//! credits its privacy prompts to NerveDeck, and on Linux it lands in NerveDeck's systemd scope with
+//! NerveDeck's `GIO_LAUNCHED_DESKTOP_FILE`, so the desktop takes its windows for NerveDeck's. Every
+//! launch here goes through the path the desktop itself uses:
+//!
+//! - **Windows:** an `.exe` is created with the Shell (Explorer) as its parent process
+//!   (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`), so it gets Explorer's token, job and a fresh user
+//!   environment, just like a Start menu launch. Anything else (`shell:AppsFolder\…` ids, shortcuts,
+//!   documents) is handed to `explorer.exe`; with arguments, to `ShellExecuteExW`.
+//! - **macOS:** a bundle through LaunchServices (`open -a`), so the running copy comes forward and
+//!   launchd is its parent; a plain executable detached (see below).
+//! - **Linux:** a `.desktop` entry through `gio launch` (startup notification, `Terminal=`,
+//!   D-Bus activation and its own `app-…scope`), else its `Exec` line detached: in a transient
+//!   `systemd-run --user --scope` when the user manager runs, reparented away from the caller, with
+//!   the caller's launch hints and AppImage paths taken out of the environment.
+
+use std::path::Path;
+
+use crate::{Error, Result};
+
+/// Start `app` (an entry of [`crate::apps::installed`]) with `args`.
+#[cfg(feature = "apps")]
+pub fn app(app: &crate::apps::InstalledApp, args: &[String]) -> Result {
+    launch(&app.value, args, app.working_dir.as_deref().map(Path::new))
+}
+
+/// Start `target` with `args`, detached from this process.
+///
+/// `target` is what [`crate::apps::InstalledApp::value`] holds (a `.exe` path or
+/// `shell:AppsFolder\…` id on Windows, an `.app` bundle on macOS, a `.desktop` file on Linux), or
+/// any executable, document or folder path. `working_dir` is the folder to start in; `None` leaves
+/// the platform default (the executable's folder on Windows).
+pub fn launch(target: &str, args: &[String], working_dir: Option<&Path>) -> Result {
+    launch_with(target, args, working_dir, &[])
+}
+
+/// [`launch`], also leaving out the caller's own variables named in `env_remove` (ones the caller
+/// set only for itself, such as a forced `GDK_BACKEND`). Windows gives the app a fresh user
+/// environment and macOS launchd's, so it matters on Linux and for plain programs on macOS.
+pub fn launch_with(target: &str, args: &[String], working_dir: Option<&Path>, env_remove: &[&str]) -> Result {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err(Error::msg("No app to open"));
+    }
+    // A full path that isn't there is a mistake to report, not something to hand to an opener
+    // (which would start, then fail where nobody sees it).
+    let path = Path::new(target);
+    if !target.contains("://") && path.is_absolute() && !path.exists() {
+        return Err(Error::msg(format!("{target} doesn't exist")));
+    }
+    sys::launch(target, args, working_dir, env_remove)
+}
+
+// ── Unix: detach a command line ─────────────────────────────────────────────────────────────────
+
+/// Run `argv` so that it is not our child: `sh` starts it in the background and exits at once, so
+/// the program is reparented to init (or the session's subreaper), in its own process group, with
+/// no stdio from us. `prefix` goes before `argv` (a scope or terminal wrapper).
+#[cfg(unix)]
+fn spawn_detached(argv: &[String], working_dir: Option<&Path>, env_remove: &[String], env_set: &[(String, String)]) -> Result {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let Some(program) = argv.first() else { return Err(Error::msg("Nothing to start")) };
+    if unix_which(program).is_none() {
+        return Err(Error::msg(format!("{program} isn't installed")));
+    }
+    let mut cmd = Command::new("/bin/sh");
+    // `$0` is "sh"; the program and its arguments are "$@", never parsed by the shell.
+    cmd.arg("-c").arg(r#""$@" </dev/null >/dev/null 2>&1 &"#).arg("sh").args(argv);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
+    if let Some(dir) = working_dir.filter(|d| d.is_dir()) {
+        cmd.current_dir(dir);
+    } else if let Some(home) = std::env::var_os("HOME") {
+        // Not NerveDeck's own folder: the program would hold it open and see it as its cwd.
+        cmd.current_dir(home);
+    }
+    for k in env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env_set {
+        cmd.env(k, v);
+    }
+    // `sh` exits as soon as the program is started: waiting reaps it, so no zombie is left.
+    let status = cmd.status().map_err(|e| Error::msg(format!("Could not start {program}: {e}")))?;
+    if !status.success() {
+        return Err(Error::msg(format!("Could not start {program}")));
+    }
+    Ok(())
+}
+
+/// `program` itself when it holds a `/`, else the first match on `PATH`.
+#[cfg(unix)]
+fn unix_which(program: &str) -> Option<std::path::PathBuf> {
+    if program.contains('/') {
+        let p = std::path::PathBuf::from(program);
+        return p.is_file().then_some(p);
+    }
+    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(program)).find(|p| p.is_file()))
+}
+
+/// The environment changes that keep the caller's identity and bundled libraries out of what it
+/// starts: launch hints that name the caller's desktop file or startup sequence, and, when the
+/// caller runs from an AppImage, its variables and every path-list entry inside the image.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn clean_env(vars: impl Iterator<Item = (String, String)>) -> (Vec<String>, Vec<(String, String)>) {
+    const HINTS: &[&str] = &[
+        "GIO_LAUNCHED_DESKTOP_FILE",
+        "GIO_LAUNCHED_DESKTOP_FILE_PID",
+        "BAMF_DESKTOP_FILE_HINT",
+        "DESKTOP_STARTUP_ID",
+        "XDG_ACTIVATION_TOKEN",
+    ];
+    const APPIMAGE: &[&str] = &["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
+    let vars: Vec<(String, String)> = vars.collect();
+    let appdir = vars.iter().find(|(k, _)| k == "APPDIR").map(|(_, v)| v.trim_end_matches('/').to_owned()).filter(|d| !d.is_empty());
+    let mut remove: Vec<String> = HINTS.iter().map(|s| s.to_string()).collect();
+    let mut set = Vec::new();
+    if let Some(appdir) = appdir {
+        remove.extend(APPIMAGE.iter().map(|s| s.to_string()));
+        let inside = |p: &str| p == appdir || p.starts_with(&format!("{appdir}/"));
+        for (k, v) in &vars {
+            if APPIMAGE.contains(&k.as_str()) || HINTS.contains(&k.as_str()) {
+                continue;
+            }
+            if !v.contains(':') {
+                if inside(v) {
+                    remove.push(k.clone());
+                }
+                continue;
+            }
+            if v.split(':').any(inside) {
+                let kept: Vec<&str> = v.split(':').filter(|p| !p.is_empty() && !inside(p)).collect();
+                if kept.is_empty() {
+                    remove.push(k.clone());
+                } else {
+                    set.push((k.clone(), kept.join(":")));
+                }
+            }
+        }
+    }
+    (remove, set)
+}
+
+// ── Linux ───────────────────────────────────────────────────────────────────────────────────────
+
+#[cfg(target_os = "linux")]
+mod sys {
+    use super::*;
+    use crate::linux::desktop::DesktopEntry;
+    use std::process::{Command, Stdio};
+
+    pub fn launch(target: &str, args: &[String], working_dir: Option<&Path>, env_remove: &[&str]) -> Result {
+        let (mut remove, set) = clean_env(std::env::vars());
+        remove.extend(env_remove.iter().map(|s| s.to_string()));
+        let path = Path::new(target);
+        if path.extension().is_some_and(|e| e == "desktop") && path.is_file() {
+            return desktop_entry(path, args, working_dir, &remove, &set);
+        }
+        if is_executable(path) || (!target.contains('/') && unix_which(target).is_some()) {
+            let mut argv = vec![target.to_owned()];
+            argv.extend(args.iter().cloned());
+            return spawn_detached(&scoped(argv, target), working_dir, &remove, &set);
+        }
+        // A document, folder or URL: the user's default app for it.
+        let opener = if unix_which("gio").is_some() { vec!["gio".to_owned(), "open".to_owned()] } else { vec!["xdg-open".to_owned()] };
+        let mut argv = opener;
+        argv.push(target.to_owned());
+        spawn_detached(&argv, working_dir, &remove, &set)
+    }
+
+    fn desktop_entry(path: &Path, args: &[String], working_dir: Option<&Path>, remove: &[String], set: &[(String, String)]) -> Result {
+        // GLib's launcher does what the desktop does: startup notification, `Terminal=`,
+        // `DBusActivatable=`, and a transient `app-…scope` of the app's own.
+        if working_dir.is_none() && unix_which("gio").is_some() {
+            let mut cmd = Command::new("gio");
+            // All three to null, and wait on the exit status only: `gio launch` gives its stdio to the
+            // app, so a piped stderr would keep `output()` waiting until the app closes.
+            cmd.arg("launch").arg(path).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            for k in remove {
+                cmd.env_remove(k);
+            }
+            for (k, v) in set {
+                cmd.env(k, v);
+            }
+            if cmd.status().is_ok_and(|s| s.success()) {
+                return Ok(());
+            }
+            // An old GLib without `gio launch`, or a launch it refused: start the Exec line.
+        }
+        let entry = DesktopEntry::parse(path).ok_or_else(|| Error::msg("This app's desktop entry can't be read"))?;
+        let mut argv = entry.argv(args);
+        if argv.is_empty() {
+            return Err(Error::msg("This app's desktop entry has no command"));
+        }
+        if entry.terminal {
+            let term = ["x-terminal-emulator", "kgx", "gnome-terminal", "konsole", "xfce4-terminal", "alacritty", "kitty", "foot", "xterm"]
+                .into_iter()
+                .find(|t| unix_which(t).is_some())
+                .ok_or_else(|| Error::msg("This app runs in a terminal, and no terminal was found"))?;
+            let mut wrapped = vec![term.to_owned(), "-e".to_owned()];
+            wrapped.append(&mut argv);
+            argv = wrapped;
+        }
+        let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = working_dir.map(Path::to_path_buf).or_else(|| entry.working_dir.as_ref().map(Into::into));
+        let mut set = set.to_vec();
+        // What GLib would set: lets the app and the desktop match its windows to this entry.
+        set.push(("GIO_LAUNCHED_DESKTOP_FILE".into(), path.to_string_lossy().into_owned()));
+        spawn_detached(&scoped(argv, &id), dir.as_deref(), remove, &set)
+    }
+
+    /// `argv` inside a transient systemd scope of its own (`app-nervedeck-<id>-<n>.scope`, the
+    /// name the XDG systemd convention gives launched apps), when the user's systemd runs; `argv`
+    /// unchanged otherwise.
+    fn scoped(argv: Vec<String>, id: &str) -> Vec<String> {
+        let user_bus = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| Path::new(&d).join("bus").exists());
+        if !user_bus || !Path::new("/run/systemd/system").is_dir() || unix_which("systemd-run").is_none() {
+            return argv;
+        }
+        let id: String = Path::new(id)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '_' })
+            .collect();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        let mut out = vec![
+            "systemd-run".to_owned(),
+            "--user".into(),
+            "--scope".into(),
+            "--quiet".into(),
+            "--collect".into(),
+            format!("--unit=app-nervedeck-{}-{}.scope", if id.is_empty() { "app" } else { &id }, nonce % 1_000_000_000),
+            "--".into(),
+        ];
+        out.extend(argv);
+        out
+    }
+
+    fn is_executable(p: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+}
+
+// ── macOS ───────────────────────────────────────────────────────────────────────────────────────
+
+#[cfg(target_os = "macos")]
+mod sys {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    pub fn launch(target: &str, args: &[String], working_dir: Option<&Path>, env_remove: &[&str]) -> Result {
+        let path = Path::new(target);
+        let bundle = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) && path.is_dir();
+        if bundle || !path.exists() || !is_plain_executable(path) {
+            // LaunchServices: launchd starts it (or the running copy comes forward), with the
+            // user's environment, never ours. `open` itself returns as soon as it is done.
+            let mut cmd = Command::new("/usr/bin/open");
+            if bundle {
+                cmd.arg("-a");
+            }
+            cmd.arg(target);
+            if !args.is_empty() {
+                cmd.arg("--args").args(args);
+            }
+            let out = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output()?;
+            if !out.status.success() {
+                let msg = String::from_utf8_lossy(&out.stderr);
+                return Err(Error::msg(format!("Could not open {target}: {}", msg.trim())));
+            }
+            return Ok(());
+        }
+        // A command-line program: detached, so it is launchd's child, not ours.
+        let mut argv = vec![target.to_owned()];
+        argv.extend(args.iter().cloned());
+        let remove: Vec<String> = env_remove.iter().map(|s| s.to_string()).collect();
+        spawn_detached(&argv, working_dir, &remove, &[])
+    }
+
+    fn is_plain_executable(p: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+}
+
+// ── Windows ─────────────────────────────────────────────────────────────────────────────────────
+
+/// One argument quoted for a Windows command line, as `CommandLineToArgvW` and the C runtime read
+/// it back.
+#[cfg(any(windows, test))]
+fn push_quoted(cmd: &mut String, arg: &str) {
+    if !cmd.is_empty() {
+        cmd.push(' ');
+    }
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\x0b', '"']) {
+        cmd.push_str(arg);
+        return;
+    }
+    cmd.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                cmd.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                cmd.push('"');
+                backslashes = 0;
+            }
+            c => {
+                cmd.extend(std::iter::repeat_n('\\', backslashes));
+                cmd.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    cmd.extend(std::iter::repeat_n('\\', backslashes * 2));
+    cmd.push('"');
+}
+
+#[cfg(windows)]
+mod sys {
+    use super::*;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+        UpdateProcThreadAttribute, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
+        EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW,
+    };
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId, SW_SHOWNORMAL};
+
+    pub fn launch(target: &str, args: &[String], working_dir: Option<&Path>, _env_remove: &[&str]) -> Result {
+        let target = target.strip_prefix(r"\\?\").unwrap_or(target);
+        let path = Path::new(target);
+        if path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+            let dir = working_dir.map(Path::to_path_buf).or_else(|| path.parent().map(Path::to_path_buf));
+            let mut cmd = String::new();
+            push_quoted(&mut cmd, target);
+            for a in args {
+                push_quoted(&mut cmd, a);
+            }
+            return create_process(path, cmd, dir.as_deref());
+        }
+        if args.is_empty() {
+            // `shell:AppsFolder\…` ids, shortcuts, documents, folders: the Shell opens them as a
+            // Start menu click would. The `explorer.exe` started here hands off and exits.
+            let root = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+            let explorer = root.join("explorer.exe");
+            let mut cmd = String::new();
+            push_quoted(&mut cmd, &explorer.to_string_lossy());
+            push_quoted(&mut cmd, target);
+            return create_process(&explorer, cmd, working_dir);
+        }
+        shell_execute(target, args, working_dir)
+    }
+
+    fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    struct Handle(HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    struct EnvBlock(*mut c_void);
+    impl Drop for EnvBlock {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { DestroyEnvironmentBlock(self.0) };
+            }
+        }
+    }
+
+    /// The Shell's process (Explorer, the desktop's owner), opened to be a parent.
+    fn shell_process() -> Option<Handle> {
+        unsafe {
+            let hwnd = GetShellWindow();
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                return None;
+            }
+            let h = OpenProcess(PROCESS_CREATE_PROCESS | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            (!h.is_null()).then_some(Handle(h))
+        }
+    }
+
+    /// A fresh environment for the user the Shell runs as, as Explorer gives the apps it starts.
+    fn user_environment(shell: &Handle) -> Option<EnvBlock> {
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(shell.0, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) == 0 {
+                return None;
+            }
+            let token = Handle(token);
+            let mut env: *mut c_void = null_mut();
+            (CreateEnvironmentBlock(&mut env, token.0, 0) != 0).then_some(EnvBlock(env))
+        }
+    }
+
+    fn create_process(exe: &Path, cmd: String, dir: Option<&Path>) -> Result {
+        let shell = shell_process();
+        match shell.as_ref().map(|s| create_with_parent(exe, &cmd, dir, Some(s))) {
+            Some(Ok(())) => Ok(()),
+            // No Shell (another shell, Explorer restarting) or it refused: start it ourselves,
+            // still without our handles, console or error mode.
+            _ => create_with_parent(exe, &cmd, dir, None),
+        }
+    }
+
+    fn create_with_parent(exe: &Path, cmd: &str, dir: Option<&Path>, parent: Option<&Handle>) -> Result {
+        unsafe {
+            let app = wide(exe);
+            let mut cmdline = wide(cmd);
+            let dir_w = dir.filter(|d| d.is_dir()).map(wide);
+            let mut si: STARTUPINFOEXW = std::mem::zeroed();
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            let mut flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | CREATE_DEFAULT_ERROR_MODE;
+
+            // Must outlive CreateProcessW: the attribute list points at them.
+            let parent_handle: HANDLE = parent.map(|p| p.0).unwrap_or(null_mut());
+            let mut list_buf: Vec<usize> = Vec::new();
+            let mut list: LPPROC_THREAD_ATTRIBUTE_LIST = null_mut();
+            let env = parent.and_then(user_environment);
+            if parent.is_some() {
+                let mut size = 0usize;
+                InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+                list_buf.resize(size.div_ceil(std::mem::size_of::<usize>()).max(1), 0);
+                let l = list_buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+                if InitializeProcThreadAttributeList(l, 1, 0, &mut size) == 0 {
+                    return Err(Error::msg("Could not prepare the launch"));
+                }
+                list = l;
+                if UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+                    &parent_handle as *const HANDLE as *const c_void,
+                    std::mem::size_of::<HANDLE>(),
+                    null_mut(),
+                    null(),
+                ) == 0
+                {
+                    DeleteProcThreadAttributeList(list);
+                    return Err(Error::msg("Could not prepare the launch"));
+                }
+                si.lpAttributeList = list;
+                flags |= EXTENDED_STARTUPINFO_PRESENT;
+            }
+            let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let ok = CreateProcessW(
+                app.as_ptr(),
+                cmdline.as_mut_ptr(),
+                null(),
+                null(),
+                0, // inherit no handles
+                flags,
+                env.as_ref().map(|e| e.0 as *const c_void).unwrap_or(null()),
+                dir_w.as_ref().map(|d| d.as_ptr()).unwrap_or(null()),
+                &si.StartupInfo,
+                &mut pi,
+            );
+            let err = std::io::Error::last_os_error();
+            if !list.is_null() {
+                DeleteProcThreadAttributeList(list);
+            }
+            if ok == 0 {
+                return Err(Error::msg(format!("Could not start {}: {err}", exe.display())));
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            Ok(())
+        }
+    }
+
+    /// The Shell's own launch, for a non-`.exe` target with arguments (it has to run in our process).
+    fn shell_execute(target: &str, args: &[String], dir: Option<&Path>) -> Result {
+        let mut params = String::new();
+        for a in args {
+            push_quoted(&mut params, a);
+        }
+        let file = wide(target);
+        let params = wide(&params);
+        let verb = wide("open");
+        let dir_w = dir.filter(|d| d.is_dir()).map(wide);
+        unsafe {
+            let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+            info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+            info.lpVerb = verb.as_ptr();
+            info.lpFile = file.as_ptr();
+            info.lpParameters = params.as_ptr();
+            info.lpDirectory = dir_w.as_ref().map(|d| d.as_ptr()).unwrap_or(null());
+            info.nShow = SW_SHOWNORMAL;
+            if ShellExecuteExW(&mut info) == 0 {
+                let err = std::io::Error::last_os_error();
+                return Err(Error::msg(format!("Could not open {target}: {err}")));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_arguments_quote_as_the_crt_reads_them() {
+        let q = |args: &[&str]| {
+            let mut s = String::new();
+            for a in args {
+                push_quoted(&mut s, a);
+            }
+            s
+        };
+        assert_eq!(q(&[r"C:\Program Files\App\app.exe", "--flag"]), r#""C:\Program Files\App\app.exe" --flag"#);
+        assert_eq!(q(&["", "a b"]), r#""" "a b""#);
+        assert_eq!(q(&[r#"say "hi""#]), r#""say \"hi\"""#);
+        assert_eq!(q(&[r"C:\dir with space\"]), r#""C:\dir with space\\""#);
+        assert_eq!(q(&[r"a\\b"]), r"a\\b");
+    }
+
+    #[test]
+    fn launch_hints_always_go_and_appimage_paths_only_from_an_appimage() {
+        let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let (remove, set) = clean_env(env(&[("GIO_LAUNCHED_DESKTOP_FILE", "/usr/share/applications/nervedeck.desktop"), ("PATH", "/usr/bin")]).into_iter());
+        assert!(remove.contains(&"GIO_LAUNCHED_DESKTOP_FILE".to_string()));
+        assert!(!remove.contains(&"PATH".to_string()) && set.is_empty());
+
+        let (remove, set) = clean_env(
+            env(&[
+                ("APPDIR", "/tmp/.mount_Nerve/"),
+                ("APPIMAGE", "/home/u/NerveDeck.AppImage"),
+                ("LD_LIBRARY_PATH", "/tmp/.mount_Nerve/usr/lib"),
+                ("XDG_DATA_DIRS", "/tmp/.mount_Nerve/usr/share:/usr/local/share:/usr/share"),
+                ("GTK_PATH", "/tmp/.mount_Nerve/usr/lib/gtk-3.0"),
+                ("HOME", "/home/u"),
+            ])
+            .into_iter(),
+        );
+        for k in ["APPDIR", "APPIMAGE", "LD_LIBRARY_PATH", "GTK_PATH"] {
+            assert!(remove.contains(&k.to_string()), "{k}");
+        }
+        assert!(!remove.contains(&"HOME".to_string()));
+        assert_eq!(set, [("XDG_DATA_DIRS".to_string(), "/usr/local/share:/usr/share".to_string())]);
+    }
+
+    #[test]
+    fn a_missing_full_path_is_an_error() {
+        let missing = if cfg!(windows) { r"C:\no\such\app_nervedeck_test.exe" } else { "/no/such/app_nervedeck_test" };
+        assert!(launch(missing, &[], None).is_err());
+    }
+
+    /// `gio launch` must return once the app is started, not when the app exits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launching_a_desktop_entry_does_not_wait_for_the_app() {
+        if unix_which("gio").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nervedeck-launch-gio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("probe.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Probe\nExec=sleep 5\n").unwrap();
+        let started = std::time::Instant::now();
+        let _ = launch(&entry.to_string_lossy(), &[], None);
+        let took = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(took < std::time::Duration::from_secs(3), "launch waited {took:?} for the app");
+    }
+
+    /// A launched program is reparented away from us at once.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launched_program_is_not_our_child() {
+        let dir = std::env::temp_dir().join(format!("nervedeck-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("ppid");
+        let script = dir.join("probe.sh");
+        std::fs::write(&script, format!("#!/bin/sh\nawk '{{print $4}}' /proc/$$/stat > {}.tmp && mv {0}.tmp {0}\n", out.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        spawn_detached(&[script.to_string_lossy().into_owned()], None, &[], &[]).unwrap();
+        let mut ppid = String::new();
+        for _ in 0..100 {
+            if let Ok(s) = std::fs::read_to_string(&out) {
+                ppid = s.trim().to_owned();
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!ppid.is_empty(), "the program did not run");
+        assert_ne!(ppid, std::process::id().to_string());
+    }
+}

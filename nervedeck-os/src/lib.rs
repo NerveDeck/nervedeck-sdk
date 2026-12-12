@@ -7,6 +7,7 @@
 //! - [`window`]: the foreground window, the *target* window (the frontmost one that isn't
 //!   NerveDeck's), the window list, focusing a window or an app, and an event-driven watcher.
 //! - [`apps`]: the installed apps (Start menu / `.app` bundles / XDG desktop entries).
+//! - [`launch`]: start an app as the desktop would, never as a child of the caller.
 //! - [`focus`]: the focused UI element of the target app (role, editable, password).
 //! - [`selection`]: the selected text of the target app.
 //! - [`clipboard`]: the clipboard's kinds, text, files and image (read only).
@@ -31,6 +32,8 @@ pub mod window;
 
 #[cfg(feature = "apps")]
 pub mod apps;
+
+pub mod launch;
 
 #[cfg(target_os = "linux")]
 pub mod linux;

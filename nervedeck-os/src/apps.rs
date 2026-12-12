@@ -9,8 +9,9 @@
 //!   dirs, Flatpak exports included); `value` is the `.desktop` path, launched
 //!   through its `Exec` line.
 //!
-//! Pickers use it as `{ label, value }` suggestions; NerveDeck's Launch action also uses
-//! `executable` and `working_dir`. The scan can take a while (Windows runs PowerShell), so callers
+//! Pickers use it as `{ label, value }` suggestions. Start one with [`crate::launch::app`]: never
+//! spawn `executable` yourself, or the app runs as the caller's child (see [`crate::launch`]).
+//! `executable` names the binary, for matching running processes; `working_dir` is the "Start in" folder. The scan can take a while (Windows runs PowerShell), so callers
 //! that list often should keep the result.
 
 use serde::Serialize;
