@@ -178,17 +178,17 @@ mod sys {
         // `DBusActivatable=`, and a transient `app-…scope` of the app's own.
         if working_dir.is_none() && unix_which("gio").is_some() {
             let mut cmd = Command::new("gio");
-            cmd.arg("launch").arg(path).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+            // All three to null, and wait on the exit status only: `gio launch` gives its stdio to the
+            // app, so a piped stderr would keep `output()` waiting until the app closes.
+            cmd.arg("launch").arg(path).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             for k in remove {
                 cmd.env_remove(k);
             }
             for (k, v) in set {
                 cmd.env(k, v);
             }
-            if let Ok(out) = cmd.output() {
-                if out.status.success() {
-                    return Ok(());
-                }
+            if cmd.status().is_ok_and(|s| s.success()) {
+                return Ok(());
             }
             // An old GLib without `gio launch`, or a launch it refused: start the Exec line.
         }
@@ -571,6 +571,24 @@ mod tests {
     fn a_missing_full_path_is_an_error() {
         let missing = if cfg!(windows) { r"C:\no\such\app_nervedeck_test.exe" } else { "/no/such/app_nervedeck_test" };
         assert!(launch(missing, &[], None).is_err());
+    }
+
+    /// `gio launch` must return once the app is started, not when the app exits.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launching_a_desktop_entry_does_not_wait_for_the_app() {
+        if unix_which("gio").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nervedeck-launch-gio-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("probe.desktop");
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=Probe\nExec=sleep 5\n").unwrap();
+        let started = std::time::Instant::now();
+        let _ = launch(&entry.to_string_lossy(), &[], None);
+        let took = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(took < std::time::Duration::from_secs(3), "launch waited {took:?} for the app");
     }
 
     /// A launched program is reparented away from us at once.
