@@ -55,3 +55,9 @@ Only these:
   (OS credential store), `oauth`, `render` (bitmaps), `os-*` and `placeholders` (OS context).
 
 Nothing else is added: if Elgato's SDK lacks it, so does this one.
+
+## License
+
+GNU AGPL 3.0 or later, see [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md): a plugin built with this SDK is
+covered by the AGPL too. Contributions go under the [CLA](https://github.com/NerveDeck/.github/blob/master/CLA.md).
+Stream Deck is a trademark of Elgato (Corsair); this SDK is not affiliated with Elgato.
