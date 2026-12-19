@@ -3,7 +3,7 @@ name = "nervedeck-sdk"
 version = "1.0.0"
 edition = "2021"
 description = "Elgato's Stream Deck TypeScript SDK in Rust, plus NerveDeck device plugins and utilities"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/NerveDeck/nervedeck-sdk"
 
 [workspace]

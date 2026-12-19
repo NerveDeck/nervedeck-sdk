@@ -3,7 +3,7 @@ name = "nervedeck-os"
 version = "0.5.2"
 edition = "2021"
 description = "Windows, focus, selection, selected files, clipboard and installed apps on Windows, macOS and Linux: one implementation for the NerveDeck host and its plugins"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/NerveDeck/nervedeck-sdk"
 
 [features]

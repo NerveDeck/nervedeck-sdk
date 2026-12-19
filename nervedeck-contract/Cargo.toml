@@ -3,7 +3,7 @@ name = "nervedeck-contract"
 version = "0.1.0"
 edition = "2021"
 description = "The Stream Deck plugin contract (manifest, registration, events, commands) as Rust types, plus NerveDeck's optional extensions"
-license = "MIT"
+license = "AGPL-3.0-or-later"
 repository = "https://github.com/NerveDeck/nervedeck-sdk"
 
 [dependencies]
