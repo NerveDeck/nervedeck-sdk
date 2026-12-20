@@ -1,18 +1,20 @@
-//! The WebSocket to the app. The reader thread keeps the stores and answers waiting requests; event
-//! listeners run on ordered worker threads, one per key or dial and one for everything else.
+//! The WebSocket to the app. The reader thread keeps the stores and answers waiting requests; a writer
+//! thread sends queued commands; event listeners run on ordered worker threads, one per key or dial
+//! and one for everything else. Both socket threads block (no polling), so an idle plugin uses no CPU.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use nervedeck_contract::command::Command;
 use nervedeck_contract::event::Event;
 use nervedeck_contract::registration::{Params, RegistrationInfo};
-use tungstenite::stream::MaybeTlsStream;
+use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 use super::{actions, devices, logger, settings, ui};
@@ -100,19 +102,58 @@ pub fn connect_with(params: Params) -> Result {
     devices::seed(info);
     let Some(unsent) = c.unsent.lock().unwrap().take() else { return Ok(()) };
     std::panic::set_hook(Box::new(|p| logger().error(format!("Process encountered uncaught exception: {p}"))));
-    let (mut ws, _) = tungstenite::connect(format!("ws://127.0.0.1:{}", params.port)).map_err(|e| Error::msg(format!("connect: {e}")))?;
+    let tcp = TcpStream::connect(("127.0.0.1", params.port)).map_err(|e| Error::msg(format!("connect: {e}")))?;
+    let _ = tcp.set_nodelay(true);
+    let shared = Arc::new(Mutex::new(tcp.try_clone()?));
+    let reader_side = Socket { read: tcp.try_clone()?, write: shared.clone() };
+    let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{}", params.port), reader_side)
+        .map_err(|e| Error::msg(format!("connect: {e}")))?;
     ws.send(Message::text(serde_json::to_string(&params.register())?)).map_err(|e| Error::msg(e.to_string()))?;
-    if let MaybeTlsStream::Plain(s) = ws.get_mut() {
-        s.set_read_timeout(Some(Duration::from_millis(5)))?;
-    }
+    // The writer has its own WebSocket over the same socket; it only ever sends.
+    let mut out = WebSocket::from_raw_socket(Socket { read: tcp, write: shared }, Role::Client, None);
     std::thread::spawn(move || {
-        if let Err(e) = c.pump(&mut ws, &unsent) {
+        for text in unsent.iter() {
+            if let Err(e) = out.send(Message::text(text)) {
+                logger().error(format!("send failed: {e}"));
+                return;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        if let Err(e) = c.pump(&mut ws) {
             logger().error(format!("connection lost: {e}"));
         }
+        // The writer holds the socket too: close it for both, so the app sees it end now.
+        let _ = ws.get_ref().read.shutdown(std::net::Shutdown::Both);
         *c.closed.0.lock().unwrap() = true;
         c.closed.1.notify_all();
     });
     Ok(())
+}
+
+/// The app's socket as each thread's WebSocket sees it: reads come from the socket (only the reader
+/// thread reads), every write is one whole buffer under one lock, so the writer's frames and the
+/// reader's replies (pongs, the close) never interleave.
+struct Socket {
+    read: TcpStream,
+    write: Arc<Mutex<TcpStream>>,
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.read.read(buf)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write.lock().unwrap().write_all(buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.write.lock().unwrap().flush()
+    }
 }
 
 /// Block until the app closes the connection.
@@ -167,15 +208,9 @@ impl Connection {
         Disposable(id)
     }
 
-    fn pump(&'static self, ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, unsent: &Receiver<String>) -> std::result::Result<(), String> {
+    /// Read until the app closes the socket. Blocks between messages; tungstenite answers pings itself.
+    fn pump(&'static self, ws: &mut WebSocket<Socket>) -> std::result::Result<(), String> {
         loop {
-            loop {
-                match unsent.try_recv() {
-                    Ok(s) => ws.send(Message::text(s)).map_err(|e| e.to_string())?,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => return Ok(()),
-                }
-            }
             match ws.read() {
                 Ok(Message::Text(t)) => {
                     logger().trace(&t);
@@ -184,12 +219,9 @@ impl Connection {
                         Err(e) => logger().error(format!("Failed to parse message: {e}")),
                     }
                 }
-                Ok(Message::Ping(p)) => {
-                    let _ = ws.send(Message::Pong(p));
-                }
                 Ok(Message::Close(_)) => return Ok(()),
                 Ok(_) => {}
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => return Ok(()),
                 Err(e) => return Err(e.to_string()),
             }
