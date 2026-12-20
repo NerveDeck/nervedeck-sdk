@@ -29,7 +29,7 @@ ab_glyph = { version = "0.2", optional = true }
 
 # `secrets` feature: the OS credential store (see src/secrets.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"], optional = true }
+keyring = { version = "4", features = ["apple-native"], optional = true }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"], optional = true }
 # Secret Service over zbus (pure Rust, no libdbus).
