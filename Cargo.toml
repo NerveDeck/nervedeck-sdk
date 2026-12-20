@@ -20,7 +20,7 @@ nervedeck-contract = { path = "nervedeck-contract", version = "0.1" }
 tungstenite = "0.29"
 # `oauth` feature: browser / device-code sign-in and token refresh for web-service plugins.
 ureq = { version = "2", features = ["json"], optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 base64 = "0.22"
 getrandom = { version = "0.2", optional = true }
 # `render` feature: bitmaps for hardware devices (see src/render.rs).
