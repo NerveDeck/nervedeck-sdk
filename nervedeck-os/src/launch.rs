@@ -55,6 +55,63 @@ pub fn launch_with(target: &str, args: &[String], working_dir: Option<&Path>, en
     sys::launch(target, args, working_dir, env_remove)
 }
 
+/// How a command started with [`run`] shows on Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Console {
+    /// Its own console window, as when typed in a new Command Prompt.
+    New,
+    /// No console window at all.
+    Hidden,
+}
+
+/// Windows: run a console program (a shell command line, a script host) the way [`launch`] starts an
+/// app: under the Shell with a fresh user environment, outside the caller's MSIX package, job and
+/// process tree, plus the variables in `env` (the caller's own values for the command, such as
+/// placeholders passed through `%VAR%`). `exe` without a folder is looked up on the `PATH`.
+#[cfg(windows)]
+pub fn run(exe: &str, args: &[String], working_dir: Option<&Path>, console: Console, env: &[(String, String)]) -> Result {
+    let exe = exe.trim();
+    if exe.is_empty() {
+        return Err(Error::msg("No program to run"));
+    }
+    sys::run(exe, args, working_dir, console, env)
+}
+
+/// An environment block for `CreateProcessW` (`CREATE_UNICODE_ENVIRONMENT`): `base` with `extra` set
+/// on top (names compared without case, as Windows does), sorted by name, `NAME=value` strings ending
+/// in an empty one.
+#[cfg(any(windows, test))]
+fn env_block(base: Vec<(String, String)>, extra: &[(String, String)]) -> Vec<u16> {
+    let mut vars: Vec<(String, String)> = base.into_iter().filter(|(k, _)| !extra.iter().any(|(e, _)| e.eq_ignore_ascii_case(k))).collect();
+    vars.extend(extra.iter().cloned());
+    vars.sort_by_key(|(k, _)| k.to_uppercase());
+    let mut block: Vec<u16> = Vec::new();
+    for (k, v) in vars {
+        block.extend(format!("{k}={v}").encode_utf16());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// The `NAME=value` strings of an environment block, as pairs. Entries such as `=C:=C:\` (a drive's
+/// current folder) keep their leading `=` in the name.
+#[cfg(any(windows, test))]
+fn env_pairs(block: &[u16]) -> Vec<(String, String)> {
+    block
+        .split(|c| *c == 0)
+        .take_while(|s| !s.is_empty())
+        .filter_map(|s| {
+            let s = String::from_utf16_lossy(s);
+            let at = s.char_indices().skip(1).find(|(_, c)| *c == '=')?.0;
+            Some((s[..at].to_string(), s[at + 1..].to_string()))
+        })
+        .collect()
+}
+
 // ── Unix: detach a command line ─────────────────────────────────────────────────────────────────
 
 /// Run `argv` so that it is not our child: `sh` starts it in the background and exits at once, so
@@ -335,7 +392,8 @@ mod sys {
     use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
-        UpdateProcThreadAttribute, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT,
+        UpdateProcThreadAttribute, CREATE_DEFAULT_ERROR_MODE, CREATE_NEW_CONSOLE, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+        CREATE_UNICODE_ENVIRONMENT,
         EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
         PROCESS_QUERY_LIMITED_INFORMATION, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTUPINFOEXW,
     };
@@ -389,6 +447,18 @@ mod sys {
         }
     }
 
+    /// The UTF-16 units of an environment block, up to and including its closing empty string.
+    ///
+    /// # Safety
+    /// `p` points at a block made by `CreateEnvironmentBlock`, alive while the slice is used.
+    unsafe fn block_slice<'a>(p: *const u16) -> &'a [u16] {
+        let mut n = 0usize;
+        while !(*p.add(n) == 0 && (n == 0 || *p.add(n - 1) == 0)) {
+            n += 1;
+        }
+        std::slice::from_raw_parts(p, n + 1)
+    }
+
     /// The Shell's process (Explorer, the desktop's owner), opened to be a parent.
     fn shell_process() -> Option<Handle> {
         unsafe {
@@ -420,29 +490,57 @@ mod sys {
     }
 
     fn create_process(exe: &Path, cmd: String, dir: Option<&Path>) -> Result {
+        create_under_shell(exe, &cmd, dir, CREATE_NEW_PROCESS_GROUP | CREATE_DEFAULT_ERROR_MODE, &[])
+    }
+
+    pub fn run(exe: &str, args: &[String], dir: Option<&Path>, console: Console, env: &[(String, String)]) -> Result {
+        let mut cmd = String::new();
+        push_quoted(&mut cmd, exe);
+        for a in args {
+            push_quoted(&mut cmd, a);
+        }
+        // No new process group: Ctrl+C still stops a command in its own console.
+        let shows = match console {
+            Console::New => CREATE_NEW_CONSOLE,
+            Console::Hidden => CREATE_NO_WINDOW,
+        };
+        create_under_shell(Path::new(exe), &cmd, dir, shows | CREATE_DEFAULT_ERROR_MODE, env)
+    }
+
+    fn create_under_shell(exe: &Path, cmd: &str, dir: Option<&Path>, flags: u32, env: &[(String, String)]) -> Result {
         let shell = shell_process();
-        match shell.as_ref().map(|s| create_with_parent(exe, &cmd, dir, Some(s))) {
+        match shell.as_ref().map(|s| create_with_parent(exe, cmd, dir, Some(s), flags, env)) {
             Some(Ok(())) => Ok(()),
             // No Shell (another shell, Explorer restarting) or it refused: start it ourselves,
             // still without our handles, console or error mode.
-            _ => create_with_parent(exe, &cmd, dir, None),
+            _ => create_with_parent(exe, cmd, dir, None, flags, env),
         }
     }
 
-    fn create_with_parent(exe: &Path, cmd: &str, dir: Option<&Path>, parent: Option<&Handle>) -> Result {
+    /// `env`: set on top of the environment the process gets (the Shell user's fresh one, else ours).
+    fn create_with_parent(exe: &Path, cmd: &str, dir: Option<&Path>, parent: Option<&Handle>, flags: u32, env: &[(String, String)]) -> Result {
         unsafe {
-            let app = wide(exe);
+            // A bare name (`cmd.exe`) is found on the PATH through the command line.
+            let app = exe.is_absolute().then(|| wide(exe));
             let mut cmdline = wide(cmd);
             let dir_w = dir.filter(|d| d.is_dir()).map(wide);
             let mut si: STARTUPINFOEXW = std::mem::zeroed();
             si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-            let mut flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | CREATE_DEFAULT_ERROR_MODE;
+            let mut flags = flags | CREATE_UNICODE_ENVIRONMENT;
 
             // Must outlive CreateProcessW: the attribute list points at them.
             let parent_handle: HANDLE = parent.map(|p| p.0).unwrap_or(null_mut());
             let mut list_buf: Vec<usize> = Vec::new();
             let mut list: LPPROC_THREAD_ATTRIBUTE_LIST = null_mut();
-            let env = parent.and_then(user_environment);
+            let user_env = parent.and_then(user_environment);
+            // With variables to add, the block is rebuilt: the user's fresh one (or ours) plus `env`.
+            let merged = (!env.is_empty()).then(|| {
+                let base = match &user_env {
+                    Some(b) => env_pairs(block_slice(b.0 as *const u16)),
+                    None => std::env::vars().collect(),
+                };
+                env_block(base, env)
+            });
             if parent.is_some() {
                 let mut size = 0usize;
                 InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
@@ -469,14 +567,19 @@ mod sys {
                 flags |= EXTENDED_STARTUPINFO_PRESENT;
             }
             let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+            let env_ptr = match (&merged, &user_env) {
+                (Some(m), _) => m.as_ptr() as *const c_void,
+                (None, Some(u)) => u.0 as *const c_void,
+                (None, None) => null(),
+            };
             let ok = CreateProcessW(
-                app.as_ptr(),
+                app.as_ref().map(|a| a.as_ptr()).unwrap_or(null()),
                 cmdline.as_mut_ptr(),
                 null(),
                 null(),
                 0, // inherit no handles
                 flags,
-                env.as_ref().map(|e| e.0 as *const c_void).unwrap_or(null()),
+                env_ptr,
                 dir_w.as_ref().map(|d| d.as_ptr()).unwrap_or(null()),
                 &si.StartupInfo,
                 &mut pi,
@@ -565,6 +668,21 @@ mod tests {
         }
         assert!(!remove.contains(&"HOME".to_string()));
         assert_eq!(set, [("XDG_DATA_DIRS".to_string(), "/usr/local/share:/usr/share".to_string())]);
+    }
+
+    #[test]
+    fn environment_blocks_add_variables_over_the_base_without_case() {
+        let base = vec![("Path".to_string(), r"C:\Windows".to_string()), ("=C:".to_string(), r"C:\".to_string()), ("TEMP".to_string(), "t".to_string())];
+        let extra = [("PATH".to_string(), "mine".to_string()), ("ND_TITLE".to_string(), "a = b".to_string())];
+        let block = env_block(base, &extra);
+        assert_eq!(&block[block.len() - 2..], &[0, 0], "ends with an empty string");
+        let pairs = env_pairs(&block);
+        assert_eq!(
+            pairs,
+            [("=C:".into(), r"C:\".into()), ("ND_TITLE".into(), "a = b".into()), ("PATH".into(), "mine".into()), ("TEMP".into(), "t".into())]
+                .map(|(k, v): (String, String)| (k, v))
+        );
+        assert_eq!(env_pairs(&env_block(vec![], &[])), vec![]);
     }
 
     #[test]
