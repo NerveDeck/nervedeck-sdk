@@ -22,7 +22,7 @@ tungstenite = "0.29"
 ureq = { version = "2", features = ["json"], optional = true }
 sha2 = { version = "0.11", optional = true }
 base64 = "0.22"
-getrandom = { version = "0.2", optional = true }
+getrandom = { version = "0.4", optional = true }
 # `render` feature: bitmaps for hardware devices (see src/render.rs).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
 ab_glyph = { version = "0.2", optional = true }
