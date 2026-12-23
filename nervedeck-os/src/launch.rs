@@ -13,10 +13,11 @@
 //!   documents) is handed to `explorer.exe`; with arguments, to `ShellExecuteExW`.
 //! - **macOS:** a bundle through LaunchServices (`open -a`), so the running copy comes forward and
 //!   launchd is its parent; a plain executable detached (see below).
-//! - **Linux:** a `.desktop` entry through `gio launch` (startup notification, `Terminal=`,
-//!   D-Bus activation and its own `app-…scope`), else its `Exec` line detached: in a transient
-//!   `systemd-run --user --scope` when the user manager runs, reparented away from the caller, with
-//!   the caller's launch hints and AppImage paths taken out of the environment.
+//! - **Linux:** a `.desktop` entry through `gio launch` (startup notification, `Terminal=`, D-Bus
+//!   activation), else its `Exec` line detached. Both run in a transient `systemd-run --user --scope`
+//!   of their own when the user manager runs: `gio launch` alone leaves the app in the caller's
+//!   cgroup, where stopping the caller's service, or the OOM killer, takes the app down with it. The
+//!   caller's launch hints and AppImage paths are taken out of the environment.
 
 use std::path::Path;
 
@@ -75,6 +76,48 @@ pub fn run(exe: &str, args: &[String], working_dir: Option<&Path>, console: Cons
         return Err(Error::msg("No program to run"));
     }
     sys::run(exe, args, working_dir, console, env)
+}
+
+/// macOS and Linux: run `argv` the way [`launch`] starts a plain program: not our child, in its own
+/// process group (on Linux also a scope of its own, see [`scoped`]), its output discarded, from
+/// `working_dir` or the home folder. The program is looked up on the `PATH`; `id` names the scope.
+#[cfg(unix)]
+pub fn detach(argv: &[String], id: &str, working_dir: Option<&Path>, env_remove: &[&str]) -> Result {
+    sys::detach(argv, id, working_dir, env_remove)
+}
+
+/// Linux: `argv` inside a transient systemd scope of its own, for a caller that has to start the
+/// program itself (to read its exit status, which passes through). `argv` unchanged without a
+/// systemd user manager. `id` is the app's desktop id, or any short name.
+#[cfg(target_os = "linux")]
+pub fn scoped(argv: Vec<String>, id: &str) -> Vec<String> {
+    sys::scoped(argv, id)
+}
+
+/// The unit name of a launched app's scope, as the XDG systemd convention writes it
+/// (`app-<launcher>-<app id>-<random>.scope`, the id escaped), so system monitors find the app's
+/// name and icon. `id` may be a path; its file name counts.
+#[cfg(any(target_os = "linux", test))]
+fn scope_unit(id: &str, nonce: u128) -> String {
+    let name = id.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    let mut escaped = String::new();
+    for b in name.bytes() {
+        // A leading dot would be a hidden file name; `-` separates the parts of the unit name.
+        if b.is_ascii_alphanumeric() || b == b'_' || b == b':' || (b == b'.' && !escaped.is_empty()) {
+            escaped.push(b as char);
+        } else {
+            escaped.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    // A unit name holds at most 255 characters; cut between escapes.
+    while escaped.len() > 180 {
+        let cut = escaped.rfind("\\x").filter(|i| i + 4 == escaped.len()).unwrap_or(escaped.len() - 1);
+        escaped.truncate(cut);
+    }
+    if escaped.is_empty() {
+        escaped.push_str("app");
+    }
+    format!("app-nervedeck-{escaped}-{nonce}.scope")
 }
 
 /// An environment block for `CreateProcessW` (`CREATE_UNICODE_ENVIRONMENT`): `base` with `extra` set
@@ -227,17 +270,32 @@ mod sys {
         let opener = if unix_which("gio").is_some() { vec!["gio".to_owned(), "open".to_owned()] } else { vec!["xdg-open".to_owned()] };
         let mut argv = opener;
         argv.push(target.to_owned());
-        spawn_detached(&argv, working_dir, &remove, &set)
+        // Scoped too: the opener starts the handler itself when it isn't running yet.
+        spawn_detached(&scoped(argv, "open"), working_dir, &remove, &set)
+    }
+
+    pub fn detach(argv: &[String], id: &str, working_dir: Option<&Path>, env_remove: &[&str]) -> Result {
+        // Checked here: inside a scope only `systemd-run` would see that it's missing.
+        let Some(program) = argv.first() else { return Err(Error::msg("Nothing to start")) };
+        if unix_which(program).is_none() {
+            return Err(Error::msg(format!("{program} isn't installed")));
+        }
+        let (mut remove, set) = clean_env(std::env::vars());
+        remove.extend(env_remove.iter().map(|s| s.to_string()));
+        spawn_detached(&scoped(argv.to_vec(), id), working_dir, &remove, &set)
     }
 
     fn desktop_entry(path: &Path, args: &[String], working_dir: Option<&Path>, remove: &[String], set: &[(String, String)]) -> Result {
+        let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         // GLib's launcher does what the desktop does: startup notification, `Terminal=`,
-        // `DBusActivatable=`, and a transient `app-…scope` of the app's own.
+        // `DBusActivatable=`. It leaves the app in the caller's cgroup, so it runs in a scope,
+        // which lives on with the app after `gio` exits.
         if working_dir.is_none() && unix_which("gio").is_some() {
-            let mut cmd = Command::new("gio");
+            let argv = scoped(vec!["gio".into(), "launch".into(), path.to_string_lossy().into_owned()], &id);
+            let mut cmd = Command::new(&argv[0]);
             // All three to null, and wait on the exit status only: `gio launch` gives its stdio to the
             // app, so a piped stderr would keep `output()` waiting until the app closes.
-            cmd.arg("launch").arg(path).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.args(&argv[1..]).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             for k in remove {
                 cmd.env_remove(k);
             }
@@ -263,7 +321,6 @@ mod sys {
             wrapped.append(&mut argv);
             argv = wrapped;
         }
-        let id = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = working_dir.map(Path::to_path_buf).or_else(|| entry.working_dir.as_ref().map(Into::into));
         let mut set = set.to_vec();
         // What GLib would set: lets the app and the desktop match its windows to this entry.
@@ -271,21 +328,12 @@ mod sys {
         spawn_detached(&scoped(argv, &id), dir.as_deref(), remove, &set)
     }
 
-    /// `argv` inside a transient systemd scope of its own (`app-nervedeck-<id>-<n>.scope`, the
-    /// name the XDG systemd convention gives launched apps), when the user's systemd runs; `argv`
-    /// unchanged otherwise.
-    fn scoped(argv: Vec<String>, id: &str) -> Vec<String> {
+    /// See [`super::scoped`].
+    pub fn scoped(argv: Vec<String>, id: &str) -> Vec<String> {
         let user_bus = std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| Path::new(&d).join("bus").exists());
         if !user_bus || !Path::new("/run/systemd/system").is_dir() || unix_which("systemd-run").is_none() {
             return argv;
         }
-        let id: String = Path::new(id)
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c } else { '_' })
-            .collect();
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let mut out = vec![
             "systemd-run".to_owned(),
@@ -293,7 +341,7 @@ mod sys {
             "--scope".into(),
             "--quiet".into(),
             "--collect".into(),
-            format!("--unit=app-nervedeck-{}-{}.scope", if id.is_empty() { "app" } else { &id }, nonce % 1_000_000_000),
+            format!("--unit={}", scope_unit(id, nonce % 1_000_000_000)),
             "--".into(),
         ];
         out.extend(argv);
@@ -339,6 +387,11 @@ mod sys {
         argv.extend(args.iter().cloned());
         let remove: Vec<String> = env_remove.iter().map(|s| s.to_string()).collect();
         spawn_detached(&argv, working_dir, &remove, &[])
+    }
+
+    pub fn detach(argv: &[String], _id: &str, working_dir: Option<&Path>, env_remove: &[&str]) -> Result {
+        let remove: Vec<String> = env_remove.iter().map(|s| s.to_string()).collect();
+        spawn_detached(argv, working_dir, &remove, &[])
     }
 
     fn is_plain_executable(p: &Path) -> bool {
@@ -707,6 +760,63 @@ mod tests {
         let took = started.elapsed();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(took < std::time::Duration::from_secs(3), "launch waited {took:?} for the app");
+    }
+
+    #[test]
+    fn scope_names_follow_the_xdg_convention() {
+        assert_eq!(scope_unit("org.kde.dolphin", 7), "app-nervedeck-org.kde.dolphin-7.scope");
+        assert_eq!(scope_unit("google-chrome", 7), "app-nervedeck-google\\x2dchrome-7.scope");
+        assert_eq!(scope_unit("/usr/bin/My App", 7), "app-nervedeck-My\\x20App-7.scope");
+        assert_eq!(scope_unit("", 7), "app-nervedeck-app-7.scope");
+        let long = scope_unit(&"-".repeat(300), 7);
+        assert!(long.len() < 255 && long.ends_with("\\x2d-7.scope"), "{long}");
+    }
+
+    /// Whatever way an app is started, it is in a cgroup of its own: in ours, stopping our service
+    /// would stop the app too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn launched_apps_get_a_cgroup_of_their_own() {
+        if sys::scoped(vec!["true".into()], "probe").len() == 1 {
+            return; // no systemd user manager here (CI)
+        }
+        let ours = std::fs::read_to_string("/proc/self/cgroup").unwrap();
+        let dir = std::env::temp_dir().join(format!("nervedeck-launch-cgroup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("probe.sh");
+        std::fs::write(&script, "#!/bin/sh\ncat /proc/self/cgroup > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = script.to_string_lossy().into_owned();
+        let out = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let entry = dir.join("probe-app.desktop");
+        std::fs::write(&entry, format!("[Desktop Entry]\nType=Application\nName=Probe\nExec={script} {}\n", out("entry"))).unwrap();
+
+        launch(&entry.to_string_lossy(), &[], None).unwrap();
+        launch(&script, &[out("program")], None).unwrap();
+        detach(&[script.clone(), out("detached")], "probe", None, &[]).unwrap();
+        let read = |name: &str| {
+            for _ in 0..150 {
+                if let Ok(s) = std::fs::read_to_string(dir.join(name)) {
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("{name}: the program did not run");
+        };
+        let got: Vec<(&str, String)> = ["entry", "program", "detached"].into_iter().map(|n| (n, read(n))).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, cgroup) in got {
+            assert_ne!(cgroup, ours, "{name} stayed in our cgroup");
+            assert!(cgroup.contains("app-nervedeck-"), "{name}: {cgroup}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detaching_a_program_that_is_not_there_is_an_error() {
+        assert!(detach(&["no-such-program-nervedeck".into()], "x", None, &[]).is_err());
+        assert!(detach(&[], "x", None, &[]).is_err());
     }
 
     /// A launched program is reparented away from us at once.
