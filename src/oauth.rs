@@ -44,7 +44,7 @@ fn now() -> u64 {
 
 fn random_b64(bytes: usize) -> Result<String> {
     let mut buf = vec![0u8; bytes];
-    getrandom::getrandom(&mut buf).map_err(|e| Error::msg(format!("no secure random source: {e}")))?;
+    getrandom::fill(&mut buf).map_err(|e| Error::msg(format!("no secure random source: {e}")))?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
