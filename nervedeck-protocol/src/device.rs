@@ -43,7 +43,11 @@ pub struct DeviceCommand {
     /// `deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events),
     /// `deck_view_intent`, or an on-demand device's `deck_view_close`. Others are refused.
     pub cmd: String,
-    /// The command's params, as a phone sends them (`{intent: "press", tile}`, ...).
+    /// The command's params. A `deck_view_open` names the grid (`cols`, `rows`). A `deck_view_intent` is
+    /// what the user did, in the contract's own events: `{"event": "keyDown", "payload": {"region":
+    /// "keys", "coordinates": {"column": 0, "row": 0}}}`, then the same with `keyUp`; `dialRotate` (with
+    /// `ticks`), `dialDown`, `dialUp` and `touchTap` for a dial or a key that holds one. Or
+    /// `{"intent": "back"}`, `{"intent": "select_profile", "profile"}`, `{"intent": "swipe", "dir"}`.
     #[serde(default)]
     pub params: Value,
 }
