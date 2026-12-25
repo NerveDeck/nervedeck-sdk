@@ -137,7 +137,7 @@ mod sys {
         let by_id = unsafe { uia.CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from(BSTR::from("urlbar-input"))) }.map_err(err)?;
         let edit = unsafe { uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)) }.map_err(err)?;
         let found = unsafe { root.FindFirst(TreeScope_Descendants, &by_id) }.or_else(|_| unsafe { root.FindFirst(TreeScope_Descendants, &edit) });
-        let url = found.ok().and_then(|el| unsafe { el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok()).and_then(|v| unsafe { v.CurrentValue() }.ok()).map(|v| super::with_scheme(&v.to_string()));
+        let url = found.ok().and_then(|el| unsafe { el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) }.ok()).and_then(|v| unsafe { v.CurrentValue() }.ok()).map(|v| super::with_scheme(&v.display().to_string()));
         Ok((url, None))
     }
 }
