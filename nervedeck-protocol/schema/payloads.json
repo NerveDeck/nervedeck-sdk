@@ -91,7 +91,7 @@
         },
         "layout": {
           "type": "string",
-          "description": "The `id` of one of the manifest's `device.profile_types` layouts; the host's profile type is\n`<plugin id>:<layout>`."
+          "description": "The `id` of one of the manifest's `Devices.Layouts`; the host's profile type is then\n`<plugin id>:<layout>`. Or one of its `Devices.HostLayouts`, which is the profile type itself."
         },
         "label": {
           "type": [
@@ -123,7 +123,7 @@
         },
         "cmd": {
           "type": "string",
-          "description": "`deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events)\nor `deck_view_intent`. Others are refused."
+          "description": "`deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events),\n`deck_view_intent`, or an on-demand device's `deck_view_close`. Others are refused."
         },
         "params": {
           "description": "The command's params, as a phone sends them (`{intent: \"press\", tile}`, ...).",
@@ -418,6 +418,119 @@
         "message"
       ],
       "description": "`params` of the `notify` host call."
+    },
+    "OnDemandClose": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "description": "`params` of `deck_view_close`."
+    },
+    "OnDemandKey": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "key": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "The Windows virtual key code: 1 to 8 (row or number pad), the arrows, Enter, Backspace or a\nmodifier. No other key is passed on; Esc is the host's, which then sends [`DISMISS`]."
+        },
+        "down": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session",
+        "key",
+        "down"
+      ]
+    },
+    "OnDemandOpen": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pointer": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "prefixItems": [
+            {
+              "type": "number",
+              "format": "double"
+            },
+            {
+              "type": "number",
+              "format": "double"
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Where the pointer is, as fractions (0 to 1) of its display's work area, for profile rules that\ndepend on it. None when the plugin can't tell."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "description": "`params` of an on-demand device's `deck_view_open`, next to `cols` and `rows`."
+    },
+    "OnDemandSession": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "description": "The payload of [`TRIGGER_UP`] and [`DISMISS`]."
+    },
+    "OnDemandSummon": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "hold": {
+          "type": "boolean",
+          "description": "Held open: releasing the shortcut ([`TRIGGER_UP`]) chooses or closes. False: it stays open."
+        },
+        "held_modifiers": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "description": "The modifiers down now, as Windows virtual key codes (16 Shift, 17 Ctrl, 18 Alt, 91 Win / Cmd\n/ Super): usually the shortcut's own.",
+          "default": []
+        }
+      },
+      "required": [
+        "session",
+        "hold"
+      ]
     },
     "OpenOverlay": {
       "type": "object",

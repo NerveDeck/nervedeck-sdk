@@ -2,7 +2,7 @@
 //!
 //! - [`foreground`]: the window in front, whoever owns it (one OS query).
 //! - [`target`]: the window an action should act on: the frontmost normal window that belongs
-//!   neither to this process nor to the process set with [`exclude_pid`] (NerveDeck itself, so a
+//!   neither to this process nor to one named with [`exclude_pid`] (NerveDeck itself, so a
 //!   slider that keeps the overlay focused still acts on the app under it).
 //! - [`list`]: normal windows, front to back, for switcher wheels.
 //! - [`focus`] / [`focus_app`]: bring a window or an app's frontmost window to the front.
@@ -14,8 +14,8 @@
 //! `org.gnome.Nautilus`).
 
 use crate::Result;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -115,21 +115,24 @@ impl Window {
     }
 }
 
-static EXCLUDED: AtomicU32 = AtomicU32::new(0);
+static EXCLUDED: RwLock<Vec<u32>> = RwLock::new(Vec::new());
 
-/// Never treat windows of `pid` as the target (NerveDeck's own pid, in a plugin). This process's
-/// windows are always skipped.
+/// Never treat windows of `pid` as the target, until [`include_pid`]: NerveDeck's own pid in a plugin,
+/// a menu's in NerveDeck. This process's windows are always skipped.
 pub fn exclude_pid(pid: u32) {
-    EXCLUDED.store(pid, Ordering::Relaxed);
+    let mut all = EXCLUDED.write().unwrap();
+    if pid != 0 && !all.contains(&pid) {
+        all.push(pid);
+    }
 }
 
-/// The pid set with [`exclude_pid`], if any.
-pub fn excluded_pid() -> Option<u32> {
-    Some(EXCLUDED.load(Ordering::Relaxed)).filter(|p| *p != 0)
+/// Undo [`exclude_pid`]: the process is gone (its number may be used again).
+pub fn include_pid(pid: u32) {
+    EXCLUDED.write().unwrap().retain(|p| *p != pid);
 }
 
 pub(crate) fn skipped(pid: u32) -> bool {
-    pid != 0 && (pid == std::process::id() || Some(pid) == excluded_pid())
+    pid != 0 && (pid == std::process::id() || EXCLUDED.read().unwrap().contains(&pid))
 }
 
 /// The window in front, whoever owns it. `None` when nothing has focus or the OS won't say.
@@ -137,7 +140,7 @@ pub fn foreground() -> Option<Window> {
     sys::foreground()
 }
 
-/// The frontmost normal window that isn't this process's or the excluded one's.
+/// The frontmost normal window that isn't this process's or an excluded one's.
 pub fn target() -> Option<Window> {
     if let Some(w) = foreground().filter(|w| !skipped(w.pid)) {
         return Some(w);
@@ -146,7 +149,7 @@ pub fn target() -> Option<Window> {
 }
 
 /// Normal windows, front to back (minimized ones last on some systems), without this process's
-/// and the excluded process's windows.
+/// and the excluded processes' windows.
 pub fn list() -> Result<Vec<Window>> {
     Ok(sys::list()?.into_iter().filter(|w| !skipped(w.pid)).collect())
 }
@@ -243,9 +246,12 @@ mod tests {
         assert!(skipped(std::process::id()));
         assert!(!skipped(0));
         exclude_pid(424242);
-        assert!(skipped(424242));
+        exclude_pid(424243);
         exclude_pid(0);
-        assert!(!skipped(424242));
+        assert!(skipped(424242) && skipped(424243) && !skipped(0));
+        include_pid(424242);
+        assert!(!skipped(424242) && skipped(424243));
+        include_pid(424243);
     }
 
     /// Prints what the running desktop reports; changes nothing.

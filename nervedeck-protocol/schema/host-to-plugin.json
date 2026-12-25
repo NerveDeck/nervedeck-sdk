@@ -332,7 +332,7 @@
           "type": "string"
         },
         "event": {
-          "description": "`deck-view`, `deck-tiles` or `theme`: the events a phone gets.",
+          "description": "`deck-view`, `deck-tiles` or `theme`: the events a phone gets. An on-demand device also gets\nthose of [`on_demand`].",
           "type": "string"
         },
         "payload": {

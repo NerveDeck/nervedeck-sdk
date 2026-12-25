@@ -146,7 +146,7 @@ The body of the `device_event` frame.
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `device_id` | `string` | yes |  |
-| `event` | `string` | yes | `deck-view`, `deck-tiles` or `theme`: the events a phone gets. |
+| `event` | `string` | yes | `deck-view`, `deck-tiles` or `theme`: the events a phone gets. An on-demand device also gets those of `on_demand`. |
 | `payload` | `unknown` | no | The event's payload, as a phone gets it. |
 | `assets` | `DeviceAsset[]` | no | The images the payload names that this device does not have yet. |
 
@@ -619,7 +619,7 @@ No fields besides `type`.
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `device_id` | `string` | yes | Stable for one physical device across plugging and restarts (its serial number, normally): the host keeps the device's profile settings under it. |
-| `layout` | `string` | yes | The `id` of one of the manifest's `device.profile_types` layouts; the host's profile type is `<plugin id>:<layout>`. |
+| `layout` | `string` | yes | The `id` of one of the manifest's `Devices.Layouts`; the host's profile type is then `<plugin id>:<layout>`. Or one of its `Devices.HostLayouts`, which is the profile type itself. |
 | `label` | `string` | no | What the user sees in Devices: the model's name, e.g. what the plugin calls the device. |
 | `model` | `string` | no | The device model, for logs and the Devices card. |
 
@@ -630,7 +630,7 @@ No fields besides `type`.
 | Field | Type | Required | Meaning |
 |---|---|---|---|
 | `device_id` | `string` | yes | A device attached before. |
-| `cmd` | `string` | yes | `deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events) or `deck_view_intent`. Others are refused. |
+| `cmd` | `string` | yes | `deck_view_open` (the device wants its deck: it then gets `deck-view` / `deck-tiles` events), `deck_view_intent`, or an on-demand device's `deck_view_close`. Others are refused. |
 | `params` | `unknown` | no | The command's params, as a phone sends them (`{intent: "press", tile}`, ...). |
 
 ### `Discovery`
@@ -735,6 +735,47 @@ Payload of `companion_disconnected`.
 |---|---|---|---|
 | `message` | `string` | yes | One short sentence. The host may shorten long text. |
 | `level` | `string` | no | `info` (default) or `error`. Unknown values read as `info`. |
+
+### `OnDemandClose`
+
+`params` of `deck_view_close`.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `session` | `number` | yes |  |
+
+### `OnDemandKey`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `session` | `number` | yes |  |
+| `key` | `number` | yes | The Windows virtual key code: 1 to 8 (row or number pad), the arrows, Enter, Backspace or a modifier. No other key is passed on; Esc is the host's, which then sends `DISMISS`. |
+| `down` | `boolean` | yes |  |
+
+### `OnDemandOpen`
+
+`params` of an on-demand device's `deck_view_open`, next to `cols` and `rows`.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `session` | `number` | yes |  |
+| `pointer` | `unknown[]` | no | Where the pointer is, as fractions (0 to 1) of its display's work area, for profile rules that depend on it. None when the plugin can't tell. |
+
+### `OnDemandSession`
+
+The payload of `TRIGGER_UP` and `DISMISS`.
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `session` | `number` | yes |  |
+
+### `OnDemandSummon`
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `session` | `number` | yes |  |
+| `hold` | `boolean` | yes | Held open: releasing the shortcut (`TRIGGER_UP`) chooses or closes. False: it stays open. |
+| `held_modifiers` | `number[]` | no | The modifiers down now, as Windows virtual key codes (16 Shift, 17 Ctrl, 18 Alt, 91 Win / Cmd / Super): usually the shortcut's own. |
 
 ### `OpenOverlay`
 

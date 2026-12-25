@@ -10,7 +10,7 @@ use std::time::Duration;
 use nervedeck_contract::command::Command;
 use nervedeck_contract::event::Event;
 use nervedeck_contract::ext::names;
-pub use nervedeck_protocol::device::{DeviceAttach, DeviceEvent};
+pub use nervedeck_protocol::device::{on_demand, DeviceAttach, DeviceEvent};
 use serde_json::{json, Value};
 
 use crate::error::{Error, Result};
@@ -30,6 +30,11 @@ static LISTENER: Mutex<Option<Sender<DeviceEvent>>> = Mutex::new(None);
 /// Whether this host has devices.
 pub fn is_supported() -> bool {
     stream_deck::info().is_ok_and(|i| i.has_extension(names::DEVICES))
+}
+
+/// Whether this host summons on-demand devices ([`on_demand`]).
+pub fn is_on_demand_supported() -> bool {
+    stream_deck::info().is_ok_and(|i| i.has_extension(names::DEVICES_ON_DEMAND))
 }
 
 /// Hear what the devices of this plugin should show. One listener; call before `connect()`.
@@ -95,7 +100,8 @@ pub fn detach(device_id: &str) -> Result {
     call(|id| Command::DeviceDetach { id, payload }).map(|_| ())
 }
 
-/// What a device's user asked or did: `deck_view_open` or `deck_view_intent`. Returns the answer.
+/// What a device's user asked or did: `deck_view_open`, `deck_view_intent` or (an on-demand device)
+/// `deck_view_close`. Returns the answer.
 pub fn command(device_id: &str, cmd: &str, params: Value) -> Result<Value> {
     let payload = json!({ "device_id": device_id, "cmd": cmd, "params": params });
     call(|id| Command::DeviceCommand { id, payload })

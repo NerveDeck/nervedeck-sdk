@@ -26,7 +26,7 @@ fn focused(uia: &IUIAutomation) -> Result<Option<IUIAutomationElement>> {
         Err(_) => return Ok(None),
     };
     let pid = unsafe { el.CurrentProcessId() }.unwrap_or(0) as u32;
-    if pid == std::process::id() || crate::window::excluded_pid() == Some(pid) {
+    if crate::window::skipped(pid) {
         return Err(Error::msg("NerveDeck has the focus"));
     }
     Ok(Some(el))

@@ -98,3 +98,14 @@ fn manifest_basic_dial_and_headless() {
     let h = Manifest::parse(r#"{"UUID":"com.dev","Name":"Device","Version":"1","CodePath":"dev","OS":[{"Platform":"linux","MinimumVersion":"1"}]}"#).unwrap();
     assert!(h.is_headless() && h.runs_on("linux"));
 }
+
+/// The on-demand device extension in a manifest, and that a manifest without it is written as before.
+#[test]
+fn a_manifest_can_bring_an_on_demand_device_for_a_layout_of_the_host() {
+    use nervedeck_contract::manifest::Devices;
+    let d: Devices = serde_json::from_value(serde_json::json!({ "HostLayouts": ["radial"], "OnDemand": true })).unwrap();
+    assert!(d.on_demand && d.layouts.is_empty());
+    assert_eq!(d.host_layouts, ["radial"]);
+    let hardware: Devices = serde_json::from_value(serde_json::json!({ "Layouts": [] })).unwrap();
+    assert_eq!(serde_json::to_value(&hardware).unwrap(), serde_json::json!({ "Layouts": [] }));
+}

@@ -61,12 +61,19 @@ pub struct Manifest {
 }
 
 /// The `Devices` manifest block (NerveDeck extension): `Layouts` are layout declarations, kept as JSON
-/// here and typed by `nervedeck-protocol`'s `device::LayoutDecl`.
+/// here and typed by `nervedeck-protocol`'s `device::LayoutDecl`. `HostLayouts` names layouts the host
+/// itself has (`radial`), whose profiles belong to no plugin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 pub struct Devices {
     #[serde(default)]
     pub layouts: Vec<serde_json::Value>,
+    /// (`devicesOnDemand`) Layouts of the host this plugin's devices can show.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_layouts: Vec<String>,
+    /// (`devicesOnDemand`) The devices open when the host summons them and close again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_demand: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -15,6 +15,10 @@ pub mod names {
     /// A headless plugin brings hardware: `Devices.Layouts` in the manifest, the `deviceAttach` /
     /// `deviceDetach` / `deviceCommand` commands (answered by `deviceResult`) and the `deviceEvent` event.
     pub const DEVICES: &str = "devices";
+    /// A headless plugin brings a device that is only there when it is asked for (a menu on the screen):
+    /// `Devices.HostLayouts` and `Devices.OnDemand` in the manifest, and the `summon`, `trigger-up`, `key`
+    /// and `dismiss` device events (`nervedeck-protocol`'s `device::on_demand`).
+    pub const DEVICES_ON_DEMAND: &str = "devicesOnDemand";
     /// `application.platform` may be `"linux"`; `ApplicationsToMonitor.linux` is honoured.
     pub const LINUX: &str = "linux";
 }
