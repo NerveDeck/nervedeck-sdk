@@ -22,19 +22,19 @@ tungstenite = "0.29"
 ureq = { version = "2", features = ["json"], optional = true }
 sha2 = { version = "0.11", optional = true }
 base64 = "0.22"
-getrandom = { version = "0.2", optional = true }
+getrandom = { version = "0.4", optional = true }
 # `render` feature: bitmaps for hardware devices (see src/render.rs).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
 ab_glyph = { version = "0.2", optional = true }
 
 # `secrets` feature: the OS credential store (see src/secrets.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3", features = ["apple-native"], optional = true }
+keyring = { version = "4", optional = true }
 [target.'cfg(windows)'.dependencies]
-keyring = { version = "3", features = ["windows-native"], optional = true }
-# Secret Service over zbus (pure Rust, no libdbus).
+keyring = { version = "4", optional = true }
+# Secret Service over zbus (pure Rust, no libdbus): keyring 4's default `v1` feature picks it on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["async-secret-service", "async-io", "crypto-rust"], optional = true }
+keyring = { version = "4", optional = true }
 
 [features]
 # `render`: draw a device's keys and display sections as bitmaps (`nervedeck_sdk::render`): tile -> pixels, JPEG/PNG encoding.

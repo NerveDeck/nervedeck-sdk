@@ -76,7 +76,7 @@ pub fn selected_text() -> Result<Option<String>> {
     let mut out = String::new();
     for i in 0..n {
         let range = unsafe { ranges.GetElement(i) }.map_err(err)?;
-        let text = unsafe { range.GetText(crate::MAX_TEXT as i32) }.map_err(err)?.to_string();
+        let text = unsafe { range.GetText(crate::MAX_TEXT as i32) }.map_err(err)?.display().to_string();
         if !text.is_empty() {
             if !out.is_empty() {
                 out.push('\n');

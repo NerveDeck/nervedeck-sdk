@@ -20,8 +20,8 @@ pub fn element_at() -> Result<Option<Element>> {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.map_err(|e| Error::msg(format!("UI Automation: {}", e.message())))?;
     let Ok(el) = (unsafe { uia.ElementFromPoint(POINT { x: x as i32, y: y as i32 }) }) else { return Ok(None) };
-    let role = unsafe { el.CurrentLocalizedControlType() }.map(|s| s.to_string()).unwrap_or_default();
-    let name = unsafe { el.CurrentName() }.map(|s| s.to_string()).unwrap_or_default();
+    let role = unsafe { el.CurrentLocalizedControlType() }.map(|s| s.display().to_string()).unwrap_or_default();
+    let name = unsafe { el.CurrentName() }.map(|s| s.display().to_string()).unwrap_or_default();
     let pid = unsafe { el.CurrentProcessId() }.unwrap_or(0) as u32;
     Ok(Some(Element { role, name, pid }))
 }
