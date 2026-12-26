@@ -159,6 +159,15 @@ pub fn focus(id: &WindowId) -> Result {
     sys::focus(&id.0)
 }
 
+/// Bring the frontmost window of process `pid` to the front, also when it is this process's or an
+/// excluded one's, which [`list`] leaves out. `Ok(false)` when it has none.
+pub fn focus_pid(pid: u32) -> Result<bool> {
+    match sys::list()?.into_iter().find(|w| w.pid == pid) {
+        Some(w) => focus(&w.id).map(|()| true),
+        None => Ok(false),
+    }
+}
+
 /// Bring `app`'s frontmost window to the front: `app` is an exe name or path (Windows), a bundle
 /// id, `.app` path or exe name (macOS), a window class, app id or `.desktop` path (Linux).
 /// `title_hint` also matches a window title (Windows packaged apps) or the app's display name.

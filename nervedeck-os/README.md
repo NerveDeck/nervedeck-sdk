@@ -4,7 +4,7 @@ Windows, focus and installed apps on Windows, macOS and Linux, in one implementa
 NerveDeck host and its plugins (plugins use it through `nervedeck_sdk::os`).
 
 - `window::foreground()`, `window::target()` (the frontmost window that isn't NerveDeck's),
-  `window::list()`, `window::focus(id)`, `window::focus_app(app, hint)`
+  `window::list()`, `window::focus(id)`, `window::focus_app(app, hint)`, `window::focus_pid(pid)`
 - `window::watch(cb)`: event-driven (WinEvent hooks; workspace notifications + an AX observer;
   Hyprland's event socket; X11 property events; a KWin script; the GNOME extension's signal)
 - `apps::installed()`
