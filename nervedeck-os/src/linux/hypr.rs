@@ -86,7 +86,11 @@ pub fn list() -> Result<Vec<Window>> {
 }
 
 pub fn focus(address: &str) -> Result {
-    let reply = request(&format!("dispatch focuswindow address:{address}")).unwrap_or_default();
+    let mut reply = request(&format!("dispatch focuswindow address:{address}")).unwrap_or_default();
+    // A Hyprland that is configured in Lua reads a dispatch as Lua, and refuses the line above.
+    if reply.contains("dispatch in lua") {
+        reply = request(&format!("dispatch hl.dsp.focus({{window=\"address:{address}\"}})")).unwrap_or_default();
+    }
     if reply.trim() == "ok" {
         Ok(())
     } else {
