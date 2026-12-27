@@ -142,10 +142,15 @@ pub fn foreground() -> Option<Window> {
 
 /// The frontmost normal window that isn't this process's or an excluded one's.
 pub fn target() -> Option<Window> {
+    look().ok().flatten()
+}
+
+/// [`target`], which tells "there is none" from "the OS did not say".
+fn look() -> Result<Option<Window>> {
     if let Some(w) = foreground().filter(|w| !skipped(w.pid)) {
-        return Some(w);
+        return Ok(Some(w));
     }
-    sys::list().ok()?.into_iter().find(|w| !skipped(w.pid) && !w.state.minimized)
+    Ok(sys::list()?.into_iter().find(|w| !skipped(w.pid) && !w.state.minimized))
 }
 
 /// Normal windows, front to back (minimized ones last on some systems), without this process's
@@ -191,6 +196,9 @@ pub struct WatchHandle {
 const SETTLE: Duration = Duration::from_millis(40);
 /// ... but never longer than this.
 const MAX_SETTLE: Duration = Duration::from_millis(200);
+/// When the OS did not say which window is in front, ask again after these times. Until then the last
+/// one holds: a rule must not see "no window" because of one failed answer.
+const ASK_AGAIN: [Duration; 3] = [Duration::from_millis(50), Duration::from_millis(150), Duration::from_millis(400)];
 
 /// Call `on_change` with the [`target`] window now and whenever it changes: another window comes
 /// to the front, or the target's title or [`WindowState`] changes. Event-driven: Windows
@@ -204,15 +212,23 @@ pub fn watch(on_change: impl Fn(Option<&Window>) + Send + 'static) -> Result<Wat
     let source = sys::source(tx.clone())?;
     std::thread::Builder::new()
         .name("nervedeck-os-watch".into())
-        .spawn(move || run_watch(rx, on_change))
+        .spawn(move || run_watch(rx, look, on_change))
         .map_err(|e| crate::Error::msg(format!("Could not start the window watcher: {e}")))?;
     Ok(WatchHandle { _source: source, _tick: tx })
 }
 
-fn run_watch(rx: Receiver<()>, on_change: impl Fn(Option<&Window>)) {
+fn run_watch(rx: Receiver<()>, look: impl Fn() -> Result<Option<Window>>, on_change: impl Fn(Option<&Window>)) {
     let mut last = None;
     let emit = |last: &mut Option<_>| {
-        let cur = target();
+        let mut cur = look();
+        for wait in ASK_AGAIN {
+            if cur.is_ok() {
+                break;
+            }
+            std::thread::sleep(wait);
+            cur = look();
+        }
+        let cur = cur.ok().flatten();
         let key = cur.as_ref().map(Window::key);
         if *last != Some(key.clone()) {
             *last = Some(key);
@@ -261,6 +277,35 @@ mod tests {
         include_pid(424242);
         assert!(!skipped(424242) && skipped(424243));
         include_pid(424243);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_failed_answer_is_not_no_window() {
+        let window = |app: &str| Window {
+            id: WindowId(sys::RawId::X11(1)),
+            pid: 1,
+            app_id: app.into(),
+            app_name: None,
+            title: None,
+            bounds: Rect::default(),
+            monitor: None,
+            state: WindowState::default(),
+            desktop_id: None,
+        };
+        let failed = || Err(crate::Error::msg("KWin did not answer"));
+        // What the OS says, one after the other; then it says nothing any more.
+        let says = std::cell::RefCell::new(vec![Ok(Some(window("editor"))), failed(), failed(), Ok(Some(window("browser"))), Ok(None)].into_iter());
+        let told = std::cell::RefCell::new(Vec::new());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                std::thread::sleep(MAX_SETTLE * 2);
+                let _ = tx.send(());
+            }
+        });
+        run_watch(rx, || says.borrow_mut().next().unwrap_or_else(failed), |w| told.borrow_mut().push(w.map(|w| w.app_id.clone())));
+        assert_eq!(*told.borrow(), [Some("editor".to_owned()), Some("browser".to_owned()), None]);
     }
 
     /// Prints what the running desktop reports; changes nothing.

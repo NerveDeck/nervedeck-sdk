@@ -5,6 +5,11 @@
 //! hands its result back by calling `Reply` on an object this process serves on the session bus
 //! (KWin scripts can call D-Bus but not return values to the loader). Then it is unloaded.
 //! [`watch`] keeps a second script loaded that reports window changes the same way.
+//!
+//! KWin puts a script at `/Scripting/Script<number of loaded scripts>`, a place that may be taken: by one
+//! loaded at the same moment, or by one that stayed while an earlier one was unloaded. A script whose place
+//! is taken can't be started, and starting the one that is there answers nothing. So one script is loaded at
+//! a time ([`turn`]), and never at a place that is taken ([`load`]).
 
 use super::bus;
 use crate::{Error, Result};
@@ -69,20 +74,58 @@ pub fn call(cmd: &str, args: &Value) -> Result<Value> {
     let plugin = format!("nervedeck-{token}");
     let file = script_dir().join(format!("{plugin}.js"));
     std::fs::write(&file, script(cmd, args, &token, &service))?;
+    let turn = turn();
     let result = run(&conn, &file, &plugin, &token);
     unload(&conn, &plugin);
+    drop(turn);
     let _ = std::fs::remove_file(&file);
     result
 }
 
-/// Load and start a script file under the name `plugin`.
+/// Waits until no other thread or process of NerveDeck's (the app, its plugins) loads a script. Dropping
+/// it, or the end of the process, lets the next one go on. `None` when there can be no lock file: then
+/// scripts are loaded without waiting.
+fn turn() -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(script_dir().join("nervedeck-kwin.lock")).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+/// The numbers of the places under `/Scripting` where a script is, from what D-Bus says of that object.
+fn taken(introspection: &str) -> Vec<i32> {
+    introspection.split("<node name=\"Script").skip(1).filter_map(|s| s.split('"').next()?.parse().ok()).collect()
+}
+
+/// Load and start a script file under the name `plugin`. The caller has its [`turn`].
 fn load(conn: &Connection, file: &std::path::Path, plugin: &str) -> Result {
+    let there = bus::call::<_, String>(conn, "org.kde.KWin", "/Scripting", "org.freedesktop.DBus.Introspectable", "Introspect", &()).unwrap_or_default();
+    let there = taken(&there);
     let path = file.to_string_lossy();
-    let id: i32 = bus::call(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", &(path.as_ref(), plugin))
-        .map_err(|e| Error::msg(format!("KWin scripting is not available: {e}")))?;
-    if id < 0 {
-        return Err(Error::msg("KWin refused to load the window script"));
+    let add = |name: &str| -> Result<i32> {
+        let id = bus::call(conn, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", &(path.as_ref(), name))
+            .map_err(|e| Error::msg(format!("KWin scripting is not available: {e}")))?;
+        if id < 0 {
+            return Err(Error::msg("KWin refused to load the window script"));
+        }
+        Ok(id)
+    };
+    // Each script that is loaded, started or not, moves the next one a place further.
+    let mut fillers = Vec::new();
+    let mut id = add(plugin);
+    while id.as_ref().is_ok_and(|id| there.contains(id)) && fillers.len() < there.len() {
+        unload(conn, plugin);
+        let filler = format!("{plugin}-{}", fillers.len());
+        id = add(&filler).and_then(|_| add(plugin));
+        fillers.push(filler);
     }
+    let started = id.and_then(|id| start(conn, id));
+    for f in fillers {
+        unload(conn, &f);
+    }
+    started
+}
+
+fn start(conn: &Connection, id: i32) -> Result {
     // Plasma 6 puts scripts at /Scripting/Script<id>; Plasma 5 used /<id>.
     if bus::call0(conn, "org.kde.KWin", &format!("/Scripting/Script{id}"), "org.kde.kwin.Script", "run", &()).is_err() {
         bus::call0(conn, "org.kde.KWin", &format!("/{id}"), "org.kde.kwin.Script", "run", &())?;
@@ -174,6 +217,7 @@ fn follow_restarts(file: std::path::PathBuf, plugin: String, tick: Sender<()>) -
                 // Scripting is up a moment after the name is taken.
                 std::thread::sleep(Duration::from_millis(1500));
                 if let Ok(c) = bus::session() {
+                    let _turn = turn();
                     let _ = load(&c, &file, &plugin);
                 }
                 let _ = tick.send(());
@@ -195,7 +239,9 @@ pub fn watch(tick: Sender<()>) -> Result<Watch> {
     let mut w = Watch { id, plugin, path, file, restart: None };
     let js = format!("const SERVICE = {}; const PATH = {}; const IFACE = {};\n{WATCH_JS}", json!(service), json!(w.path), json!(WATCH_IFACE));
     std::fs::write(&w.file, js)?;
+    let turn = turn();
     load(&conn, &w.file, &w.plugin)?;
+    drop(turn);
     w.restart = follow_restarts(w.file.clone(), w.plugin.clone(), tick_for(id));
     Ok(w)
 }
@@ -233,6 +279,37 @@ mod tests {
         assert!(s.starts_with("const CMD = \"move\"; const ARGS = {\"id\":\"{a\\\"b}\"}; const TOKEN = \"1-2\";"));
         assert!(s.contains("callDBus(\":1.42\", \"/dev/nervedeck/KWinBridge\", \"dev.nervedeck.KWinBridge\", \"Reply\""));
         assert!(s.contains("function run(cmd, a)"));
+    }
+
+    #[test]
+    fn places_that_are_taken() {
+        let xml = "<node>\n  <interface name=\"org.kde.kwin.Scripting\"/>\n  <node name=\"Script0\"/>\n  <node name=\"Script12\"/>\n  <node name=\"Scripts\"/>\n</node>";
+        assert_eq!(taken(xml), [0, 12]);
+        assert_eq!(taken(""), [] as [i32; 0]);
+    }
+
+    /// A script that stays while one before it goes keeps the place the next one would get.
+    /// `cargo test -p nervedeck-os live_place -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_place_is_taken() {
+        let conn = bus::session().unwrap();
+        let file = script_dir().join("nervedeck-test-place.js");
+        std::fs::write(&file, "const nothing = 0;\n").unwrap();
+        let names = ["nervedeck-test-a", "nervedeck-test-b", "nervedeck-test-c", "nervedeck-test-d"];
+        for name in names {
+            let _turn = turn();
+            load(&conn, &file, name).unwrap();
+        }
+        unload(&conn, names[0]);
+        unload(&conn, names[1]);
+        let answers: Vec<_> = (0..3).map(|_| call("list", &json!({}))).collect();
+        unload(&conn, names[2]);
+        unload(&conn, names[3]);
+        let _ = std::fs::remove_file(&file);
+        assert!(answers.iter().all(|a| a.as_ref().is_ok_and(Value::is_array)), "{answers:?}");
+        let xml: String = bus::call(&conn, "org.kde.KWin", "/Scripting", "org.freedesktop.DBus.Introspectable", "Introspect", &()).unwrap();
+        assert_eq!(taken(&xml), [] as [i32; 0], "nothing of ours stays loaded");
     }
 
     /// Asks the running KWin many things at the same time; changes nothing.
