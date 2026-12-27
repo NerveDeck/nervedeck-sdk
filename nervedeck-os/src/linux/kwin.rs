@@ -83,12 +83,22 @@ pub fn call(cmd: &str, args: &Value) -> Result<Value> {
 }
 
 /// Waits until no other thread or process of NerveDeck's (the app, its plugins) loads a script. Dropping
-/// it, or the end of the process, lets the next one go on. `None` when there can be no lock file: then
-/// scripts are loaded without waiting.
+/// it, or the end of the process, lets the next one go on. `None` when there can be no lock file, or when
+/// another process hangs and keeps it: then the script is loaded without a turn.
 fn turn() -> Option<std::fs::File> {
-    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(script_dir().join("nervedeck-kwin.lock")).ok()?;
-    file.lock().ok()?;
-    Some(file)
+    turn_at(&script_dir().join("nervedeck-kwin.lock"), TIMEOUT)
+}
+
+fn turn_at(path: &std::path::Path, wait: Duration) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(1)),
+            Err(_) => return None,
+        }
+    }
 }
 
 /// The numbers of the places under `/Scripting` where a script is, from what D-Bus says of that object.
@@ -279,6 +289,22 @@ mod tests {
         assert!(s.starts_with("const CMD = \"move\"; const ARGS = {\"id\":\"{a\\\"b}\"}; const TOKEN = \"1-2\";"));
         assert!(s.contains("callDBus(\":1.42\", \"/dev/nervedeck/KWinBridge\", \"dev.nervedeck.KWinBridge\", \"Reply\""));
         assert!(s.contains("function run(cmd, a)"));
+    }
+
+    #[test]
+    fn a_turn_is_waited_for_but_not_for_ever() {
+        let path = std::env::temp_dir().join(format!("nervedeck-test-turn-{}.lock", std::process::id()));
+        let first = turn_at(&path, Duration::ZERO).expect("nobody has it");
+        let started = Instant::now();
+        assert!(turn_at(&path, Duration::from_millis(60)).is_none(), "it is taken");
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            drop(first);
+        });
+        assert!(turn_at(&path, Duration::from_secs(10)).is_some(), "it is free again");
+        ends.join().unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
