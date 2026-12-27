@@ -7,7 +7,7 @@ license = "AGPL-3.0-or-later"
 repository = "https://github.com/NerveDeck/nervedeck-sdk"
 
 [workspace]
-members = [".", "nervedeck-os", "nervedeck-protocol", "nervedeck-contract"]
+members = [".", "nervedeck-os", "nervedeck-protocol", "nervedeck-contract", "nervedeck-pi"]
 
 [dependencies]
 # Every wire frame, shared with the host (`nervedeck-protocol/`).

@@ -1,0 +1,13 @@
+[package]
+name = "nervedeck-pi"
+version = "0.1.0"
+edition = "2021"
+description = "Settings pages (property inspectors) made with NerveDeck's shared pi.js, read as forms a host draws natively"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/NerveDeck/nervedeck-sdk"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
