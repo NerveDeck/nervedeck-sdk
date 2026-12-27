@@ -1,7 +1,7 @@
 //! The pointer: where it is, and the UI element under it.
 //!
 //! - Position: `GetCursorPos` (Windows, physical pixels), the current `CGEvent`'s location (macOS,
-//!   points), and on Linux the compositor (a KWin script on KDE Plasma, the NerveDeck GNOME Shell
+//!   points), and on Linux the compositor (Hyprland's socket, a KWin script on KDE Plasma, the NerveDeck GNOME Shell
 //!   extension, the X server on X11), in its logical pixels: the same space as
 //!   [`crate::window::Rect`].
 //! - Element: UI Automation `ElementFromPoint` (Windows), `AXUIElementCopyElementAtPosition`

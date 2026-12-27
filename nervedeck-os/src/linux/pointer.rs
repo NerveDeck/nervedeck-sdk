@@ -1,4 +1,4 @@
-//! Linux pointer position from the compositor: KWin's `workspace.cursorPos` (a one-shot script),
+//! Linux pointer position from the compositor: Hyprland's IPC socket, KWin's `workspace.cursorPos` (a one-shot script),
 //! the NerveDeck GNOME Shell extension's `global.get_pointer()`, or the X server's root pointer.
 //! Wayland clients can't read the global pointer themselves.
 
@@ -12,11 +12,17 @@ fn xy(v: &Value) -> Option<(f64, f64)> {
 }
 
 pub fn position() -> Result<(f64, f64)> {
+    // Hyprland says it in its logical pixels. Asking the X server instead would give the last place the
+    // pointer had over an X window.
+    #[cfg(feature = "window")]
+    if super::hypr::available() {
+        return super::hypr::cursor().ok_or_else(|| Error::msg("Hyprland didn't report the pointer"));
+    }
     let reply = match desktop() {
         Desktop::Kde if super::is_wayland() => super::kwin::call("cursor", &json!({}))?,
         Desktop::Gnome if bus::session_has_owner("dev.nervedeck.Shell") => super::gnome::call("pointer", &json!({}))?,
         _ if std::env::var_os("DISPLAY").is_some() => return x11_pointer(),
-        _ => return Err(Error::msg("Reading the pointer needs GNOME, KDE Plasma or X11")),
+        _ => return Err(Error::msg("Reading the pointer needs Hyprland, GNOME, KDE Plasma or X11")),
     };
     xy(&reply).ok_or_else(|| Error::msg("The desktop didn't report the pointer"))
 }

@@ -62,6 +62,17 @@ fn window(v: &Value) -> Option<Window> {
     })
 }
 
+/// The pointer, in the desktop's logical pixels.
+#[cfg(feature = "pointer")]
+pub fn cursor() -> Option<(f64, f64)> {
+    position(&json("cursorpos")?)
+}
+
+#[cfg(feature = "pointer")]
+fn position(v: &Value) -> Option<(f64, f64)> {
+    Some((v["x"].as_f64()?, v["y"].as_f64()?))
+}
+
 pub fn foreground() -> Option<Window> {
     window(&json("activewindow")?)
 }
@@ -129,6 +140,13 @@ mod tests {
         let old = window(&serde_json::json!({"address": "0x2", "fullscreen": true, "fullscreenMode": 0})).unwrap();
         assert!(old.state.fullscreen && !old.state.maximized);
         assert!(window(&serde_json::json!({})).is_none());
+    }
+
+    #[cfg(feature = "pointer")]
+    #[test]
+    fn reads_the_pointer() {
+        assert_eq!(position(&serde_json::json!({"x": 550, "y": 1180})), Some((550.0, 1180.0)));
+        assert_eq!(position(&serde_json::json!({})), None);
     }
 
     #[test]
