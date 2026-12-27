@@ -234,4 +234,20 @@ mod tests {
         assert!(s.contains("callDBus(\":1.42\", \"/dev/nervedeck/KWinBridge\", \"dev.nervedeck.KWinBridge\", \"Reply\""));
         assert!(s.contains("function run(cmd, a)"));
     }
+
+    /// Asks the running KWin many things at the same time; changes nothing.
+    /// `cargo test -p nervedeck-os live_many -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_many_at_once() {
+        let ask = |n: usize| {
+            let started = Instant::now();
+            let answer = call(if n % 2 == 0 { "list" } else { "cursor" }, &json!({}));
+            let right = answer.as_ref().is_ok_and(|v| if n % 2 == 0 { v.is_array() } else { v["x"].is_number() });
+            (!right).then(|| format!("{answer:?} after {:?}", started.elapsed()))
+        };
+        let threads: Vec<_> = (0..4).map(|n| std::thread::spawn(move || (0..50).filter_map(|_| ask(n)).collect::<Vec<_>>())).collect();
+        let wrong: Vec<String> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        assert!(wrong.is_empty(), "{} of 200 went wrong, like {:?}", wrong.len(), &wrong[..wrong.len().min(6)]);
+    }
 }
