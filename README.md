@@ -1,5 +1,11 @@
 # nervedeck-sdk
 
+[![CI](https://github.com/NerveDeck/nervedeck-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/NerveDeck/nervedeck-sdk/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/NerveDeck/nervedeck-sdk?style=flat)](https://github.com/NerveDeck/nervedeck-sdk/stargazers)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-buy_me_a_coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/codewrath)
+[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-sponsor-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/HarshalKudale)
+
 Elgato's Stream Deck TypeScript SDK (`@elgato/streamdeck` 3.0.7) in Rust. A plugin written with it is
 a Stream Deck plugin: it runs in Stream Deck and in NerveDeck, on Windows, macOS and (in NerveDeck)
 Linux.
@@ -55,13 +61,6 @@ Only these:
   (OS credential store), `oauth`, `render` (bitmaps), `os-*` and `placeholders` (OS context).
 
 Nothing else is added: if Elgato's SDK lacks it, so does this one.
-
-## Support
-
-If NerveDeck helps you, you can buy me a coffee on Ko-fi or sponsor the work on GitHub.
-
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-buy_me_a_coffee-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/codewrath)
-[![GitHub Sponsors](https://img.shields.io/badge/GitHub_Sponsors-sponsor-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/HarshalKudale)
 
 ## License
 
