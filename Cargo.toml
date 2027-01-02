@@ -17,7 +17,7 @@ nervedeck-os = { path = "nervedeck-os", version = "0.5", default-features = fals
 serde_json = { version = "1", features = ["preserve_order"] }
 # The Stream Deck plugin contract: types, and a WebSocket client.
 nervedeck-contract = { path = "nervedeck-contract", version = "0.1" }
-tungstenite = "0.29"
+tungstenite = "0.30"
 # `oauth` feature: browser / device-code sign-in and token refresh for web-service plugins.
 ureq = { version = "2", features = ["json"], optional = true }
 sha2 = { version = "0.11", optional = true }
